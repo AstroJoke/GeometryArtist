@@ -157,7 +157,37 @@ int main()
         for (int i = 0; i < 80; ++i)
             tiny = tiny.child(7);
         require(tiny.bounds().valid() && tiny.bounds().max[0] >= std::nextafter(1., 2.), "Deep bounds lost endpoint");
-        std::cout << "Octree topology, sparse cells, relocation and conservative queries passed\n";
+        Octree transaction;
+        const auto parent = transaction.insert(root);
+        const auto leaves = transaction.split(parent, 1, children(root), 8);
+        const auto original = *transaction.get(leaves[0]);
+        const auto originalCell = *transaction.cell(leaves[0]);
+        const std::vector<OctreeReduction> stale{{leaves[0], 1, std::nullopt}, {leaves[1], 2, std::nullopt}};
+        rejects(
+            [&]
+            {
+                transaction.reduce(stale);
+            });
+        require(transaction.size() == 8 && transaction.get(leaves[0])->revision == original.revision,
+                "Stale batch partially published");
+        rejects(
+            [&]
+            {
+                transaction.reduce(
+                    std::vector<OctreeReduction>{{leaves[0], 1, std::nullopt}, {leaves[0], 1, std::nullopt}});
+            });
+        rejects(
+            [&]
+            {
+                transaction.reduce(std::vector<OctreeReduction>{{leaves[0], 1, root}});
+            });
+        auto reduced = original.bounds;
+        reduced.max[0] = reduced.min[0];
+        transaction.reduce(std::vector<OctreeReduction>{{leaves[0], 1, reduced}, {leaves[1], 1, std::nullopt}});
+        require(transaction.size() == 7 && !transaction.get(leaves[1]) && transaction.get(leaves[0])->revision == 2 &&
+                    transaction.cell(leaves[0])->path == originalCell.path,
+                "Atomic reduction moved or lost a surviving leaf");
+        std::cout << "Octree topology, sparse cells, transactions, relocation and conservative queries passed\n";
     }
     catch (const std::exception& e)
     {

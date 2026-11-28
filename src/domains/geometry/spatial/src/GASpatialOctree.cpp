@@ -156,6 +156,37 @@ void Octree::update(ObjectId id, const Bounds& bounds)
     else
         node->object = Object{id, revision + 1, bounds};
 }
+void Octree::reduce(std::span<const OctreeReduction> changes)
+{
+    std::vector<ObjectId> ids;
+    ids.reserve(changes.size());
+    for (const auto& change : changes)
+    {
+        const auto found = impl_->leaves.find(change.id);
+        if (found == impl_->leaves.end() || found->second->object->revision != change.revision)
+            throw std::invalid_argument("Stale octree reduction");
+        if (change.bounds)
+        {
+            validate(*change.bounds);
+            if (!found->second->object->bounds.contains(*change.bounds))
+                throw std::invalid_argument("Reduction cannot expand geometry bounds");
+            if (change.revision == std::numeric_limits<std::uint64_t>::max())
+                throw std::overflow_error("Revision exhausted");
+        }
+        ids.push_back(change.id);
+    }
+    std::sort(ids.begin(), ids.end());
+    if (std::adjacent_find(ids.begin(), ids.end()) != ids.end())
+        throw std::invalid_argument("Duplicate octree reduction");
+    // No allocations or host callbacks below; pruning does not relocate surviving leaves.
+    for (const auto& change : changes)
+    {
+        if (change.bounds)
+            impl_->leaves.find(change.id)->second->object = Object{change.id, change.revision + 1, *change.bounds};
+        else
+            erase(change.id);
+    }
+}
 bool Octree::erase(ObjectId id)
 {
     return eraseWithStatistics(id).erased;

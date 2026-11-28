@@ -32,6 +32,14 @@ struct OctreeEraseResult
     std::size_t prunedAncestors = 0; // Excludes the erased leaf.
 };
 
+// Validate all leaf revisions and bounds before applying any shrink or removal.
+struct OctreeReduction
+{
+    ObjectId id = 0;
+    std::uint64_t revision = 0;
+    std::optional<Bounds> bounds;
+};
+
 class Octree
 {
 public:
@@ -46,6 +54,7 @@ public:
     bool erase(ObjectId id);
     OctreeEraseResult eraseWithStatistics(ObjectId id);
     void clear();
+    void reduce(std::span<const OctreeReduction> changes);
     std::optional<Object> get(ObjectId id) const;
     std::optional<OctreeCell> cell(ObjectId id) const;
     std::size_t size() const noexcept;
