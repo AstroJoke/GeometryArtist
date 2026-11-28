@@ -1,0 +1,44 @@
+#pragma once
+#include "GADataTypes.h"
+#include "GAGeometryTypes.h"
+#include "GASpatialGrid.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+
+class GADataObject;
+class GADataStore;
+
+// Immutable native geometry; absent bounds mean a valid empty solid, otherwise a conservative enclosure.
+class IGASpatialGeometrySnapshot
+{
+public:
+    virtual ~IGASpatialGeometrySnapshot() = default;
+    virtual std::optional<ga::spatial_scene::Bounds> bounds() const noexcept = 0;
+    virtual GADataHandle exportGeometry(const char* name, GADataStore& destination) const = 0;
+};
+using GASpatialGeometry = std::shared_ptr<const IGASpatialGeometrySnapshot>;
+struct GASpatialGeometryResult
+{
+    GAGeometryStatus status = GAGeometryStatus::Failed;
+    GASpatialGeometry geometry;
+    std::string message;
+};
+
+// A worker belongs to one thread, borrows immutable inputs, and returns independent snapshots.
+class IGASpatialBooleanWorker
+{
+public:
+    virtual ~IGASpatialBooleanWorker() = default;
+    virtual GASpatialGeometryResult difference(const GASpatialGeometry& input) = 0;
+};
+
+class IGASpatialGeometryBackend
+{
+public:
+    virtual ~IGASpatialGeometryBackend() = default;
+    virtual GASpatialGeometryResult importGeometry(const GADataObject& source) const = 0;
+    // The worker retains its right operand for all differences in this step.
+    virtual std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry& operand) const = 0;
+};
