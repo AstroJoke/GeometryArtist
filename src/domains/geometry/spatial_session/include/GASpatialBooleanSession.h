@@ -8,9 +8,11 @@
 #include <optional>
 #include <vector>
 
+inline constexpr std::size_t GAAutomaticSpatialWorkerLimit = 0;
 struct GASpatialSessionPolicy
 {
     ga::session::SessionPolicy queue;
+    std::size_t maxWorkers = GAAutomaticSpatialWorkerLimit;
 };
 enum class GASpatialStepStatus
 {
@@ -22,6 +24,7 @@ enum class GASpatialStepStatus
 struct GASpatialStepStatistics
 {
     std::size_t candidates = 0, visitedCells = 0, testedObjects = 0;
+    std::size_t preparedWorkers = 0, usedWorkers = 0;
     std::size_t booleans = 0, updated = 0, erased = 0;
 };
 struct GASpatialStepReport
@@ -62,6 +65,7 @@ public:
     void cancel();
     bool pending() const;
     bool betweenSteps() const;
+    static bool openMpEnabled() noexcept;
 
 private:
     class Impl;

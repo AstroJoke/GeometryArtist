@@ -38,7 +38,7 @@ struct Control
 {
     std::atomic<int> factories = 0, differences = 0;
     std::atomic<bool> notified = false;
-    bool fail = false, throwFactory = false;
+    bool fail = false, throwFactory = false, synchronizePair = false;
     std::thread::id owner = std::this_thread::get_id();
     std::promise<void> entered, release;
     std::shared_future<void> gate;
@@ -52,8 +52,16 @@ public:
     }
     GASpatialGeometryResult difference(const GASpatialGeometry& input) override
     {
-        ++control->differences;
-        if (control->gate.valid())
+        const auto calls = ++control->differences;
+        if (control->synchronizePair)
+        {
+            require(!paired.exchange(true), "One worker processed both synchronized leaves");
+            if (calls == 2)
+                control->release.set_value();
+            require(control->gate.wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+                    "Two candidate calls did not overlap");
+        }
+        else if (control->gate.valid())
         {
             if (!control->notified.exchange(true))
                 control->entered.set_value();
@@ -64,6 +72,7 @@ public:
             throw std::runtime_error("Injected candidate failure");
         return {GAGeometryStatus::Success, std::make_shared<Shape>(std::nullopt), {}};
     }
+    std::atomic<bool> paired = false;
     std::shared_ptr<Control> control;
 };
 class Backend : public IGASpatialGeometryBackend
@@ -91,10 +100,15 @@ void drain(GASpatialBooleanSession& session)
         session.wait();
     }
 }
-void sequenceAndEmptyMotion()
+void sequenceAndEmptyMotion(std::size_t limit, std::size_t expectedWorkers)
 {
     auto backend = std::make_shared<Backend>();
-    GASpatialBooleanSession session(backend, {{8}});
+    if (expectedWorkers == 2)
+    {
+        backend->control->synchronizePair = true;
+        backend->control->gate = backend->control->release.get_future().share();
+    }
+    GASpatialBooleanSession session(backend, {{8}, limit});
     auto original = box(0, 2);
     const auto a = session.insert(original), b = session.insert(box(3, 5));
     std::vector<GASpatialStepReport> reports;
@@ -114,6 +128,12 @@ void sequenceAndEmptyMotion()
     require(reports[1].status == GASpatialStepStatus::Published && reports[1].statistics.erased == 2 &&
                 reports[2].statistics.candidates == 0 && session.ids().empty(),
             "Next step used old scene");
+    const auto& stats = reports[1].statistics;
+    require(stats.preparedWorkers == expectedWorkers && stats.usedWorkers == expectedWorkers &&
+                stats.booleans == 2 && backend->control->differences == 2 &&
+                backend->control->factories == expectedWorkers, "Incorrect step worker allocation");
+    require(reports[2].statistics.preparedWorkers == 0 && reports[2].statistics.usedWorkers == 0,
+            "Empty step allocated a worker");
     require(original->bounds().has_value() && !session.get(a) && !session.get(b),
             "Input mutated or empty leaf retained");
     const auto next = session.insert(box(0, 2));
@@ -150,7 +170,8 @@ void failureIsAtomic()
                                  report = r;
                              });
     drain(session);
-    require(report.status == GASpatialStepStatus::Failed && session.revision() == before &&
+    require(report.status == GASpatialStepStatus::Failed && report.message == "Injected candidate failure" &&
+                session.revision() == before &&
                 session.get(a)->geometry == original && session.get(b).has_value(),
             "Failure partially published");
     backend->control->throwFactory = true;
@@ -160,7 +181,8 @@ void failureIsAtomic()
                                  report = r;
                              });
     drain(session);
-    require(report.status == GASpatialStepStatus::Failed && session.revision() == before,
+    require(report.status == GASpatialStepStatus::Failed && report.message == "Injected preparation failure" &&
+                session.revision() == before,
             "Preparation failure published");
 }
 void interruptedPublication(bool cancel)
@@ -203,7 +225,10 @@ int main()
 {
     try
     {
-        sequenceAndEmptyMotion();
+        const std::size_t teamSize = GASpatialBooleanSession::openMpEnabled() ? 2 : 1;
+        sequenceAndEmptyMotion(1, 1);
+        sequenceAndEmptyMotion(2, teamSize);
+        sequenceAndEmptyMotion(GAAutomaticSpatialWorkerLimit, teamSize);
         failureIsAtomic();
         interruptedPublication(false);
         interruptedPublication(true);

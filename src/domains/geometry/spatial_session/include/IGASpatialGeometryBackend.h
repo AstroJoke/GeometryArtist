@@ -39,6 +39,6 @@ class IGASpatialGeometryBackend
 public:
     virtual ~IGASpatialGeometryBackend() = default;
     virtual GASpatialGeometryResult importGeometry(const GADataObject& source) const = 0;
-    // The worker retains its right operand for all differences in this step.
+    // May be called concurrently. Each worker retains its right operand for all differences in this step.
     virtual std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry& operand) const = 0;
 };
