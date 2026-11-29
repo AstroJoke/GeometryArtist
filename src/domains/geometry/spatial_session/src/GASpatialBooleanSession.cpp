@@ -32,8 +32,29 @@ bool positiveOverlap(const Bounds& a, const Bounds& b)
             return false;
     return true;
 }
+class StaticOperand : public IGASpatialOperandPreparation
+{
+public:
+    explicit StaticOperand(GASpatialGeometry geometry)
+        : geometry_(std::move(geometry))
+    {
+    }
+    std::optional<Bounds> bounds() const noexcept override
+    {
+        return geometry_->bounds();
+    }
+    GASpatialGeometryResult prepare() const override
+    {
+        return {GAGeometryStatus::Success, geometry_, {}};
+    }
+
+private:
+    GASpatialGeometry geometry_;
+};
 struct Job
 {
+    std::shared_ptr<const IGASpatialOperandPreparation> preparation;
+    std::optional<Bounds> enclosure;
     GASpatialGeometry operand;
     std::uint64_t revision = 0;
     std::vector<GASpatialBody> inputs;
@@ -67,7 +88,7 @@ public:
     void prepare(Job& job)
     {
         job.revision = version;
-        const auto bounds = job.operand->bounds();
+        const auto& bounds = job.enclosure;
         if (!bounds)
             return;
         const auto query = tree.query(*bounds);
@@ -82,11 +103,33 @@ public:
             }
         }
         job.statistics.candidates = job.inputs.size();
-        job.outputs.resize(job.inputs.size());
         job.workers.resize(workerCount(job.inputs.size(), maxWorkers));
     }
     static void preparePrivate(Job& job, const IGASpatialGeometryBackend& backend)
     {
+        if (job.workers.empty())
+            return;
+        const auto prepared = job.preparation->prepare();
+        if (prepared.status != GAGeometryStatus::Success || !prepared.geometry)
+            throw std::runtime_error(prepared.message.empty() ? "Operand preparation failed" : prepared.message);
+        job.operand = prepared.geometry;
+        const auto actual = job.operand->bounds();
+        if (!actual)
+        {
+            job.statistics.preparedBoundsRejected = job.inputs.size();
+            job.inputs.clear();
+            job.workers.clear();
+            return;
+        }
+        if (!actual->valid() || !job.enclosure->contains(*actual))
+            throw std::runtime_error("Prepared operand escaped its conservative query enclosure");
+        job.statistics.preparedBoundsRejected = std::erase_if(job.inputs,
+                                                              [&](const auto& input)
+                                                              {
+                                                                  return !positiveOverlap(input.object.bounds, *actual);
+                                                              });
+        job.outputs.resize(job.inputs.size());
+        job.workers.resize(std::min(job.workers.size(), job.inputs.size()));
         const auto count = static_cast<int>(job.workers.size());
         if (!count)
             return;
@@ -287,10 +330,23 @@ std::optional<ga::session::StepTicket> GASpatialBooleanSession::submitDifference
                                                                                  GASpatialStepCompletion complete)
 {
     impl_->checkOwner();
-    if (!operand || !complete || (operand->bounds() && !operand->bounds()->valid()))
+    if (!operand || !complete)
         throw std::invalid_argument("Invalid spatial operation");
+    return submitPreparedDifference(std::make_shared<StaticOperand>(std::move(operand)), std::move(complete));
+}
+std::optional<ga::session::StepTicket>
+GASpatialBooleanSession::submitPreparedDifference(std::shared_ptr<const IGASpatialOperandPreparation> operand,
+                                                  GASpatialStepCompletion complete)
+{
+    impl_->checkOwner();
+    if (!operand || !complete)
+        throw std::invalid_argument("Invalid operand preparation");
+    const auto bounds = operand->bounds();
+    if (bounds && !bounds->valid())
+        throw std::invalid_argument("Invalid preparation enclosure");
     auto job = std::make_shared<Job>();
-    job->operand = std::move(operand);
+    job->preparation = std::move(operand);
+    job->enclosure = bounds;
     auto* impl = impl_.get();
     ga::session::Operation operation;
     operation.prepare = [impl, job]

@@ -26,6 +26,15 @@ struct GASpatialGeometryResult
     std::string message;
 };
 
+// bounds() supplies a conservative query enclosure. prepare() builds the immutable operand on the worker thread.
+class IGASpatialOperandPreparation
+{
+public:
+    virtual ~IGASpatialOperandPreparation() = default;
+    virtual std::optional<ga::spatial_scene::Bounds> bounds() const noexcept = 0;
+    virtual GASpatialGeometryResult prepare() const = 0;
+};
+
 // A worker belongs to one thread, borrows immutable inputs, and returns independent snapshots.
 class IGASpatialBooleanWorker
 {

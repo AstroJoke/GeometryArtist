@@ -185,6 +185,81 @@ void failureIsAtomic()
                 session.revision() == before,
             "Preparation failure published");
 }
+class Preparation : public IGASpatialOperandPreparation
+{
+public:
+    std::optional<Bounds> enclosure;
+    GASpatialGeometry output;
+    mutable std::atomic<int> calls = 0;
+    const std::thread::id owner = std::this_thread::get_id();
+    std::optional<Bounds> bounds() const noexcept override
+    {
+        return enclosure;
+    }
+    GASpatialGeometryResult prepare() const override
+    {
+        ++calls;
+        require(std::this_thread::get_id() != owner, "Preparation ran on owner thread");
+        return {GAGeometryStatus::Success, output, {}};
+    }
+};
+void deferredPreparation()
+{
+    auto backend = std::make_shared<Backend>();
+    GASpatialBooleanSession session(backend, {{8}, 1});
+    const auto id = session.insert(box(0, 2));
+    auto original = session.get(id)->geometry;
+    auto prepare = std::make_shared<Preparation>();
+    prepare->enclosure = Bounds{{10, 10, 10}, {11, 11, 11}};
+    GASpatialStepReport report;
+    session.submitPreparedDifference(prepare,
+                                     [&](const auto& r)
+                                     {
+                                         report = r;
+                                     });
+    drain(session);
+    require(report.status == GASpatialStepStatus::Published && prepare->calls == 0 && backend->control->factories == 0,
+            "Miss prepared geometry");
+    prepare = std::make_shared<Preparation>();
+    prepare->enclosure = Bounds{{0, 0, 0}, {2, 2, 2}};
+    prepare->output = box(-1, 3);
+    session.submitPreparedDifference(prepare,
+                                     [&](const auto& r)
+                                     {
+                                         report = r;
+                                     });
+    drain(session);
+    require(report.status == GASpatialStepStatus::Failed && session.get(id)->geometry == original &&
+                prepare->calls == 1,
+            "Escaped enclosure accepted");
+    prepare = std::make_shared<Preparation>();
+    prepare->enclosure = Bounds{{0, 0, 0}, {2, 2, 2}};
+    prepare->output = std::make_shared<Shape>(std::nullopt);
+    const auto revision = session.revision();
+    session.submitPreparedDifference(prepare,
+                                     [&](const auto& r)
+                                     {
+                                         report = r;
+                                     });
+    drain(session);
+    require(report.status == GASpatialStepStatus::Published && session.revision() == revision &&
+                report.statistics.preparedWorkers == 0 && report.statistics.preparedBoundsRejected == 1,
+            "Prepared empty operand changed scene");
+    const auto far = session.insert(box(4, 5));
+    prepare = std::make_shared<Preparation>();
+    prepare->enclosure = Bounds{{0, 0, 0}, {5, 5, 5}};
+    prepare->output = box(0, 2);
+    session.submitPreparedDifference(prepare,
+                                     [&](const auto& r)
+                                     {
+                                         report = r;
+                                     });
+    drain(session);
+    require(report.status == GASpatialStepStatus::Published && !session.get(id) && session.get(far) &&
+                prepare->calls == 1 && report.statistics.candidates == 2 && report.statistics.preparedBoundsRejected == 1 &&
+                report.statistics.booleans == 1,
+            "Deferred hit did not publish");
+}
 void interruptedPublication(bool cancel)
 {
     auto backend = std::make_shared<Backend>();
@@ -229,6 +304,7 @@ int main()
         sequenceAndEmptyMotion(1, 1);
         sequenceAndEmptyMotion(2, teamSize);
         sequenceAndEmptyMotion(GAAutomaticSpatialWorkerLimit, teamSize);
+        deferredPreparation();
         failureIsAtomic();
         interruptedPublication(false);
         interruptedPublication(true);

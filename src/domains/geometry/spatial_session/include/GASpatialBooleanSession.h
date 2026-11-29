@@ -24,6 +24,7 @@ enum class GASpatialStepStatus
 struct GASpatialStepStatistics
 {
     std::size_t candidates = 0, visitedCells = 0, testedObjects = 0;
+    std::size_t preparedBoundsRejected = 0;
     std::size_t preparedWorkers = 0, usedWorkers = 0;
     std::size_t booleans = 0, updated = 0, erased = 0;
 };
@@ -60,6 +61,9 @@ public:
     std::uint64_t revision() const;
     std::optional<ga::session::StepTicket> submitDifference(GASpatialGeometry operand,
                                                             GASpatialStepCompletion complete);
+    std::optional<ga::session::StepTicket>
+    submitPreparedDifference(std::shared_ptr<const IGASpatialOperandPreparation> operand,
+                             GASpatialStepCompletion complete);
     bool poll();
     void wait();
     void cancel();
