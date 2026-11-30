@@ -4,6 +4,9 @@
 #include "GAQtRhiMeshWidget.h"
 #include <QElapsedTimer>
 #include <QImage>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QWheelEvent>
 #include <QThread>
 #endif
 #include <QAction>
@@ -172,6 +175,56 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Solid preview failed");
     if (nativeWindow)
         checkVisibleSolid(*viewport);
+    const auto uploads = viewport->uploadStatistics().geometryUpdates;
+    const auto beforeCamera = nativeWindow ? viewport->grabFramebuffer() : QImage{};
+    const auto fitted = window.spatialCameraMatrix();
+    check(fitted.has_value(), "Camera missing after load");
+    const auto drag = [&](Qt::MouseButton button, Qt::KeyboardModifiers modifiers)
+    {
+        QMouseEvent press(QEvent::MouseButtonPress, QPointF(80, 80), QPointF(80, 80), button, button, modifiers);
+        QApplication::sendEvent(viewport, &press);
+        QMouseEvent move(QEvent::MouseMove, QPointF(110, 95), QPointF(110, 95), Qt::NoButton, button, modifiers);
+        QApplication::sendEvent(viewport, &move);
+        QMouseEvent release(QEvent::MouseButtonRelease, QPointF(110, 95), QPointF(110, 95), button, Qt::NoButton,
+                            modifiers);
+        QApplication::sendEvent(viewport, &release);
+    };
+    drag(Qt::LeftButton, Qt::NoModifier);
+    const auto orbited = window.spatialCameraMatrix();
+    check(orbited != fitted, "Mouse orbit not connected");
+    drag(Qt::LeftButton, Qt::ShiftModifier);
+    check(window.spatialCameraMatrix() != orbited, "Shift pan not connected");
+    const auto panned = window.spatialCameraMatrix();
+    drag(Qt::MiddleButton, Qt::NoModifier);
+    check(window.spatialCameraMatrix() != panned, "Middle pan not connected");
+    const auto beforeWheel = window.spatialCameraMatrix();
+    QWheelEvent wheel(QPointF(100, 100), QPointF(100, 100), {}, QPoint(0, 120), Qt::NoButton, Qt::NoModifier,
+                      Qt::NoScrollPhase, false);
+    QApplication::sendEvent(viewport, &wheel);
+    check(window.spatialCameraMatrix() != beforeWheel, "Angle wheel zoom not connected");
+    const auto beforeTrackpad = window.spatialCameraMatrix();
+    QWheelEvent trackpad(QPointF(100, 100), QPointF(100, 100), QPoint(0, 20), {}, Qt::NoButton, Qt::NoModifier,
+                         Qt::ScrollUpdate, false);
+    QApplication::sendEvent(viewport, &trackpad);
+    check(window.spatialCameraMatrix() != beforeTrackpad, "Pixel wheel zoom not connected");
+    check(!window.spatialPreviewPending(), "Camera queued geometry work");
+    if (nativeWindow)
+    {
+        check(viewport->grabFramebuffer() != beforeCamera, "Camera input did not change visible pixels");
+        check(viewport->uploadStatistics().geometryUpdates == uploads, "Camera input reuploaded geometry");
+    }
+    auto* fitAction = window.findChild<QAction*>("actionFitSpatialPreview");
+    check(fitAction && fitAction->shortcutContext() == Qt::WidgetWithChildrenShortcut, "Missing scoped fit shortcut");
+    fitAction->trigger();
+    check(window.spatialCameraMatrix() == orbited, "Fit did not restore framing with the current orbit");
+    QApplication::sendEvent(viewport, &wheel);
+    QKeyEvent fitKey(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &fitKey);
+    check(window.spatialCameraMatrix() == orbited, "Viewport F key did not fit");
+    drag(Qt::MiddleButton, Qt::NoModifier);
+    QApplication::sendEvent(viewport, &trackpad);
+    const auto userView = window.spatialCameraMatrix();
+    check(userView != orbited, "Expected a manually framed view before the cut");
     bool openedDepthDialog = false;
     QTimer::singleShot(0, &window, [&] {
         if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
@@ -184,20 +237,27 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     partition->trigger();
     finishPreview(window);
     check(openedDepthDialog && window.displayedMeshCount() == 8, "Subdivision action failed");
+    check(window.spatialCameraMatrix() == userView, "Subdivision reset the camera");
     check(window.importFile(cutter).status == GAFileStatus::Success, "Cutter import failed");
     subtract->trigger();
     finishPreview(window);
     check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7, "Cut failed");
+    check(window.spatialCameraMatrix() == userView, "Subtraction reset the camera");
     list->setCurrentRow(0);
     preview->trigger();
     finishPreview(window);
     check(!window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7, "Invalid solid replaced preview");
+    check(window.spatialCameraMatrix() == userView, "Failed replacement reset the camera");
     list->setCurrentRow(2);
     preview->trigger();
     stop->trigger();
     finishPreview(window);
     check(window.displayedMeshCount() == 7, "Stop replaced the published frame");
     check(window.artifactCount() == 4 && window.dataObjectCount() == 4, "Preview changed imported artifacts");
+    check(window.spatialCameraMatrix() == userView, "Cancelled replacement reset the camera");
+    preview->trigger();
+    finishPreview(window);
+    check(window.spatialCameraMatrix() == orbited, "Successful replacement did not fit the reloaded stock");
     preview->trigger(); // Destroy the receiver with a pending wakeup.
 #else
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");

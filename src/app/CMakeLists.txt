@@ -88,7 +88,7 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
             if(TARGET gaQtRhiMeshRender)
                 target_compile_definitions(${appTarget} PRIVATE GA_APP_SPATIAL_PREVIEW)
                 target_link_libraries(${appTarget} PRIVATE GeometryArtist::WorkbenchSpatialDisplay
-                    GeometryArtist::CgalSpatialGeometry GeometryArtist::QtRhiMeshRender)
+                    GeometryArtist::CgalSpatialGeometry GeometryArtist::QtRhiMeshRender GeometryArtist::VisualizationCore)
             endif()
         endif()
     endforeach()

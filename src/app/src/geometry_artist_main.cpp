@@ -13,13 +13,17 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GACgalSpatialGeometryAdapter.h"
-#include "GAQtMeshFrameAdapter.h"
+#include "GAOrbitCamera.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include <QInputDialog>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QWheelEvent>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <numeric>
+#include <limits>
 #endif
 
 #include <QActionGroup>
@@ -97,6 +101,11 @@ public:
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<GASpatialPreviewSession> preview;
+    GAOrbitCamera camera;
+    QPointF dragPosition;
+    Qt::MouseButton dragButton = Qt::NoButton;
+    bool panDrag = false;
+    bool fitNextPublication = false;
     ga::render::RhiMeshWidget* viewport = nullptr;
 #endif
 };
@@ -153,6 +162,9 @@ void geomart::GeometryArtistMain::treatGUI()
     impl_->importedMeshes->setMaximumHeight(ImportListMaximumHeight);
     impl_->viewport->setObjectName("spatialPreviewViewport");
     impl_->viewport->setMinimumHeight(ViewportMinimumHeight);
+    impl_->viewport->setFocusPolicy(Qt::StrongFocus);
+    impl_->viewport->installEventFilter(this);
+    impl_->viewport->setToolTip(tr("Drag to orbit, Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
     ga::render::MeshBatchPolicy batching;
     batching.enabled = true;
     impl_->viewport->setBatchPolicy(batching);
@@ -201,6 +213,17 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    auto* fit = new QAction(tr("Fit preview"), impl_->viewport);
+    fit->setObjectName("actionFitSpatialPreview");
+    fit->setShortcut(QKeySequence(Qt::Key_F));
+    fit->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+    impl_->viewport->addAction(fit);
+    ui_->menuView->addAction(fit);
+    connect(fit, &QAction::triggered, this,
+            [this]
+            {
+                (void)applySpatialViewCommand({GAViewCommandType::FitAll});
+            });
     connect(ui_->actionChangeTarget, &QAction::triggered, this, [this] { (void)previewSelectedMesh(); });
     connect(ui_->actionReset, &QAction::triggered, this, [this] { impl_->preview->cancel(); });
     connect(ui_->actionDoboolean, &QAction::triggered, this,
@@ -405,6 +428,8 @@ bool geomart::GeometryArtistMain::submitSelectedSpatialMesh(bool replace)
     const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
     const auto data = impl_->data.access(impl_->artifacts.dataHandle(artifact));
     const bool accepted = replace ? impl_->preview->load(data) : impl_->preview->subtract(data);
+    if (accepted && replace)
+        impl_->fitNextPublication = true;
     statusBar()->showMessage(accepted ? tr("Preparing solid in the background...")
                                       : tr("Preview is busy or no scene is loaded."));
     return accepted;
@@ -424,9 +449,15 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
     try
     {
         if (impl_->preview->poll())
+        {
+            if (const auto bounds = impl_->preview->bounds())
+                (void)impl_->camera.setBounds(bounds->min, bounds->max, impl_->fitNextPublication);
+            impl_->fitNextPublication = false;
             refreshSpatialFrame();
+        }
         if (!spatialPreviewPending())
         {
+            impl_->fitNextPublication = false;
             const auto error = spatialPreviewError();
             statusBar()->showMessage(error.isEmpty() ? tr("Preview ready.") : error);
         }
@@ -442,23 +473,23 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
     if (!impl_ || !impl_->preview || !impl_->viewport)
         return;
     auto frame = impl_->preview->frame();
-    if (const auto bounds = impl_->preview->bounds())
+    if (const auto matrix = spatialCameraMatrix())
     {
-        const auto& lo = bounds->min;
-        const auto& hi = bounds->max;
-        const QVector3D center(std::midpoint(lo[0], hi[0]), std::midpoint(lo[1], hi[1]), std::midpoint(lo[2], hi[2]));
-        constexpr double FitMargin = 1.1;
-        const float radius = FitMargin * std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
-        const float aspect = float(std::max(1, impl_->viewport->width())) / std::max(1, impl_->viewport->height());
-        if (radius > 0 && std::isfinite(radius))
+        // Validate the display narrowing; exact geometry never sees this matrix.
+        if (!std::all_of(matrix->begin(), matrix->end(),
+                         [](double value)
+                         {
+                             return std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max();
+                         }))
         {
-            const float x = radius * std::max(1.0f, aspect), y = radius / std::min(1.0f, aspect);
-            QMatrix4x4 projection, view;
-            projection.ortho(-x, x, -y, y, -radius, radius);
-            view.lookAt({}, {-1, -1, -1}, {0, 0, 1});
-            view.translate(-center);
-            frame.viewProjection = ga::render::qt::fromQt(projection * view);
+            statusBar()->showMessage(tr("Camera matrix exceeds display precision."));
+            return;
         }
+        std::transform(matrix->begin(), matrix->end(), frame.viewProjection.elements.begin(),
+                       [](double value)
+                       {
+                           return static_cast<float>(value);
+                       });
     }
     for (auto& draw : frame.meshes)
     {
@@ -469,11 +500,6 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
     impl_->viewport->setFrame(std::move(frame));
 }
 
-void geomart::GeometryArtistMain::resizeEvent(QResizeEvent* event)
-{
-    QMainWindow::resizeEvent(event);
-    refreshSpatialFrame();
-}
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
     return impl_->preview->pending();
@@ -486,5 +512,95 @@ QString geomart::GeometryArtistMain::spatialPreviewError() const
 {
     const auto error = impl_->preview->error();
     return error.empty() ? impl_->viewport->renderingError() : QString::fromStdString(error);
+}
+
+bool geomart::GeometryArtistMain::applySpatialViewCommand(const GAViewCommand& command)
+{
+    if (impl_->camera.execute(command) != GAViewStatus::Success)
+        return false;
+    refreshSpatialFrame(); // Display-only; no domain poll/request/export.
+    return true;
+}
+std::optional<std::array<double, 16>> geomart::GeometryArtistMain::spatialCameraMatrix() const
+{
+    if (!impl_->viewport)
+        return {};
+    return impl_->camera.viewProjection({static_cast<std::uint32_t>(std::max(1, impl_->viewport->width())),
+                                         static_cast<std::uint32_t>(std::max(1, impl_->viewport->height())),
+                                         static_cast<float>(impl_->viewport->devicePixelRatioF())});
+}
+bool geomart::GeometryArtistMain::eventFilter(QObject* watched, QEvent* event)
+{
+    if (impl_ && !impl_->closing->load() && watched == impl_->viewport)
+    {
+        switch (event->type())
+        {
+        case QEvent::KeyPress:
+        {
+            const auto* key = static_cast<QKeyEvent*>(event);
+            if (key->key() == Qt::Key_F && key->modifiers() == Qt::NoModifier)
+                return applySpatialViewCommand({GAViewCommandType::FitAll});
+            break;
+        }
+        case QEvent::Resize:
+            refreshSpatialFrame();
+            break;
+        case QEvent::WindowDeactivate:
+        case QEvent::FocusOut:
+        case QEvent::Hide:
+        case QEvent::UngrabMouse:
+            impl_->dragButton = Qt::NoButton;
+            break;
+        case QEvent::MouseButtonPress:
+        {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (mouse->button() != Qt::LeftButton && mouse->button() != Qt::MiddleButton)
+                break;
+            impl_->viewport->setFocus(Qt::MouseFocusReason);
+            impl_->dragButton = mouse->button();
+            impl_->dragPosition = mouse->position();
+            impl_->panDrag = mouse->button() == Qt::MiddleButton || mouse->modifiers().testFlag(Qt::ShiftModifier);
+            return true;
+        }
+        case QEvent::MouseMove:
+        {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            if (impl_->dragButton == Qt::NoButton)
+                break;
+            if (!mouse->buttons().testFlag(impl_->dragButton))
+            {
+                impl_->dragButton = Qt::NoButton;
+                break;
+            }
+            const auto delta = mouse->position() - impl_->dragPosition;
+            impl_->dragPosition = mouse->position();
+            const double side = std::max(1, std::min(impl_->viewport->width(), impl_->viewport->height()));
+            (void)applySpatialViewCommand({impl_->panDrag ? GAViewCommandType::Pan : GAViewCommandType::Orbit,
+                                           delta.x() / side, delta.y() / side});
+            return true;
+        }
+        case QEvent::MouseButtonRelease:
+            if (static_cast<QMouseEvent*>(event)->button() == impl_->dragButton)
+            {
+                impl_->dragButton = Qt::NoButton;
+                return true;
+            }
+            break;
+        case QEvent::Wheel:
+        {
+            const auto* wheel = static_cast<QWheelEvent*>(event);
+            constexpr double AngleUnitsPerStep = 120.0, PixelUnitsPerStep = 40.0;
+            // Qt already applies system scroll direction. Do not invert it a second time.
+            const double steps = !wheel->pixelDelta().isNull() ? wheel->pixelDelta().y() / PixelUnitsPerStep
+                                                               : wheel->angleDelta().y() / AngleUnitsPerStep;
+            if (steps == 0)
+                break;
+            return applySpatialViewCommand({GAViewCommandType::Zoom, 0, 0, steps});
+        }
+        default:
+            break;
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 #endif

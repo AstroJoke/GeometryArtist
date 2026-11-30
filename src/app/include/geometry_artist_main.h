@@ -4,6 +4,12 @@
 #include "GAFileUseCases.h"
 #endif
 
+#ifdef GA_APP_SPATIAL_PREVIEW
+#include "GAViewTypes.h"
+#include <array>
+#include <optional>
+#endif
+
 #include <QMainWindow>
 #include <memory>
 
@@ -39,6 +45,8 @@ public Q_SLOTS:
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 public:
+    [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
+    [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
     [[nodiscard]] bool previewSelectedMesh();
     [[nodiscard]] bool subtractSelectedMesh();
     [[nodiscard]] bool subdividePreview(unsigned depth = 1);
@@ -47,7 +55,7 @@ public:
     [[nodiscard]] std::size_t displayedMeshCount() const;
 
 protected:
-    void resizeEvent(QResizeEvent* event) override;
+    bool eventFilter(QObject* watched, QEvent* event) override;
 #endif
 
 private:
