@@ -2,6 +2,7 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include <optional>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -49,7 +50,7 @@ void fixture(const QString& path, const QByteArray& content)
 }
 
 #ifdef GA_APP_SPATIAL_PREVIEW
-void finishPreview(geomart::GeometryArtistMain& window)
+void finishPreview(geomart::GeometryArtistMain& window, int timeoutMs = 10000)
 {
     QEventLoop loop;
     QTimer checkTimer, timeout;
@@ -69,7 +70,7 @@ void finishPreview(geomart::GeometryArtistMain& window)
                          loop.quit();
                      });
     checkTimer.start();
-    timeout.start(10000);
+    timeout.start(timeoutMs);
     if (window.spatialPreviewPending())
         loop.exec();
     check(!expired && !window.spatialPreviewPending(), "Queued Qt wakeup did not finish preview");
@@ -105,6 +106,98 @@ void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
     const QImage pixels = viewport.grabFramebuffer();
     check(!pixels.isNull() && pixels.pixelColor(pixels.width() / 2, pixels.height() / 2) != pixels.pixelColor(0, 0),
           "Solid missing from the viewport framebuffer");
+}
+
+void checkSphereEntry(const QString& directory, bool nativeWindow)
+{
+    geomart::GeometryArtistMain window;
+    if (nativeWindow)
+    {
+        window.resize(800, 600);
+        window.show();
+    }
+    auto* action = window.findChild<QAction*>("actionRunSphereDemo");
+    auto* edit = window.findChild<QMenu*>("menuEdit");
+    auto* stop = window.findChild<QAction*>("actionReset");
+    auto* progress = window.findChild<QProgressBar*>("poseCutProgress");
+    check(edit && action && edit->actions().contains(action) && action->isEnabled(), "Missing Edit menu Sphere action");
+    check(stop && progress, "Missing preview controls");
+
+#ifdef GA_FILE_PLUGIN_NAME
+    const auto stock = directory + "/sphere-input.off";
+    fixture(stock, cubeOff(-2, 2));
+    check(window.importFile(stock).status == GAFileStatus::Success, "Sphere import fixture failed");
+#else
+    (void)directory;
+#endif
+    const auto artifacts = window.artifactCount();
+    const auto objects = window.dataObjectCount();
+    // Exercise both modal dialogs through the same QAction as the user.
+    auto choose = [&](std::optional<int> level, std::optional<int> depth)
+    {
+        bool levelSeen = false, depthSeen = false;
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* picker = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (!picker)
+                return;
+            levelSeen = picker->inputMode() == QInputDialog::IntInput && picker->intMinimum() == 1 &&
+                        picker->intMaximum() == 10 && picker->intValue() == 1;
+            if (!level)
+            {
+                picker->reject();
+                return;
+            }
+            picker->setIntValue(*level);
+            picker->accept();
+            QTimer::singleShot(0, &window, [&]
+            {
+                auto* octree = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+                if (!octree)
+                    return;
+                depthSeen = octree->inputMode() == QInputDialog::IntInput && octree->intMinimum() == 0 &&
+                            octree->intMaximum() == 3 && octree->intValue() == 1;
+                if (depth)
+                {
+                    octree->setIntValue(*depth);
+                    octree->accept();
+                }
+                else
+                    octree->reject();
+            });
+        });
+        action->trigger();
+        check(levelSeen && depthSeen == level.has_value(), "Incorrect Sphere picker range, default, or ordering");
+    };
+    choose(std::nullopt, std::nullopt);
+    choose(10, std::nullopt);
+    check(!window.spatialPreviewPending() && window.displayedMeshCount() == 0, "Cancelled dialog replaced preview");
+    check(!window.runSphereDemo(11, 1) && !window.runSphereDemo(1, 4), "Invalid Sphere settings accepted");
+    choose(1, 1);
+    check(window.spatialPreviewPending() && !window.runSphereDemo() && !window.subdividePreview() &&
+              !window.previewSelectedMesh() && !window.runSelectedPoseCut({}), "Concurrent Sphere scene mutation");
+    stop->trigger();
+    finishPreview(window);
+    check(window.displayedMeshCount() == 0 && window.publishedPoseCount() == 0, "Stopped Sphere advanced");
+
+    choose(1, 1);
+    finishPreview(window, 90000);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 32 &&
+              window.displayedMeshCount() == 8 && !progress->isHidden() && progress->value() == 32,
+          "Default menu selection did not complete 32 cuts across eight leaves");
+    choose(2, 0);
+    finishPreview(window, 90000);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 64 &&
+              window.displayedMeshCount() == 1 && progress->maximum() == 64 && progress->value() == 64,
+          "Non-default menu selection did not complete 64 cuts on one stock block");
+    if (nativeWindow)
+    {
+        auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+        check(viewport != nullptr, "Missing Sphere viewport");
+        checkVisibleSolid(*viewport);
+    }
+    check(window.artifactCount() == artifacts && window.dataObjectCount() == objects,
+          "Sphere demo modified imported assets");
 }
 #endif
 
@@ -402,6 +495,7 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     preview->trigger(); // Destroy the receiver with a pending wakeup.
 #else
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
+    check(!window.findChild<QAction*>("actionRunSphereDemo"), "Sphere command present without preview");
     check(!window.findChild<QAction*>("actionRunPoseCut"), "Pose command present without a preview");
 #endif
 }
@@ -415,6 +509,13 @@ int main(int argc, char* argv[])
     {
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
+#ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--sphere-window"))
+        {
+            checkSphereEntry(temporary.path(), application.arguments().contains("--native-preview"));
+            return 0;
+        }
+#endif
         {
             geomart::GeometryArtistMain window;
             check(!window.initializeFileImport(temporary.path() + "/missing-plugin"),

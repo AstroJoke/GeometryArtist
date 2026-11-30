@@ -18,6 +18,7 @@
 #include "GAQtPoseCutDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
+#include "GASphereDemoController.h"
 #include "GASpatialPoseReportWriter.h"
 #include <QSaveFile>
 #include <QInputDialog>
@@ -106,6 +107,7 @@ public:
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<GASpatialPreviewSession> preview;
+    std::unique_ptr<GASphereDemoController> sphereDemo;
     GAOrbitCamera camera;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
@@ -138,6 +140,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->sphereDemo.reset();
     impl_->preview.reset(); // Join workers while the queued-event receiver is still alive.
 #endif
 #ifdef GA_APP_MESH_IMPORT
@@ -194,6 +197,7 @@ void geomart::GeometryArtistMain::treatGUI()
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
         std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, std::move(wakeup),
         std::make_shared<GACgalSpatialMotionAdapter>());
+    impl_->sphereDemo = std::make_unique<GASphereDemoController>(*impl_->preview);
     impl_->poseProgress = new QProgressBar(this);
     impl_->poseProgress->setObjectName("poseCutProgress");
     impl_->poseProgress->hide();
@@ -265,6 +269,30 @@ void geomart::GeometryArtistMain::treatAction()
                 if (const auto settings = gaRequestPoseCut(this))
                     (void)runSelectedPoseCut(*settings);
             });
+    auto* sphere = new QAction(tr("Run Sphere demo..."), this);
+    sphere->setObjectName("actionRunSphereDemo");
+    ui_->menuEdit->addAction(sphere);
+    connect(sphere, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                {
+                    statusBar()->showMessage(tr("Wait for the current operation."));
+                    return;
+                }
+                bool ok = false;
+                const int level = QInputDialog::getInt(
+                    this, tr("Sphere demo"),
+                    tr("Level 1–10: 32–16,384 cutting planes. Replaces the preview with a new cube."), 1, 1,
+                    GASphereDemoSettings::LevelCount, 1, &ok);
+                if (!ok)
+                    return;
+                const int depth =
+                    QInputDialog::getInt(this, tr("Sphere prepartition"), tr("Octree depth (0: no prepartition)"), 1, 0,
+                                         GASphereDemoSettings::MaximumPartitionDepth, 1, &ok);
+                if (ok)
+                    (void)runSphereDemo(static_cast<unsigned>(level), static_cast<unsigned>(depth));
+            });
     auto* fit = new QAction(tr("Fit preview"), impl_->viewport);
     fit->setObjectName("actionFitSpatialPreview");
     fit->setShortcut(QKeySequence(Qt::Key_F));
@@ -280,7 +308,10 @@ void geomart::GeometryArtistMain::treatAction()
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
-                impl_->preview->cancel();
+                if (impl_->sphereDemo->active())
+                    impl_->sphereDemo->cancel();
+                else
+                    impl_->preview->cancel();
                 if (!impl_->poseProgress->isHidden())
                     updatePoseProgress();
             });
@@ -518,8 +549,17 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             impl_->fitNextPublication = false;
             refreshSpatialFrame();
         }
-        if (!spatialPreviewPending())
+        if (!impl_->preview->pending())
             impl_->fitNextPublication = false;
+        const bool demoWasActive = impl_->sphereDemo->active();
+        impl_->sphereDemo->advance();
+        if (impl_->sphereDemo->cutting())
+            impl_->poseProgress->show();
+        else if (demoWasActive && !impl_->sphereDemo->error().empty())
+        {
+            statusBar()->showMessage(QString::fromStdString(impl_->sphereDemo->error()));
+            return;
+        }
         if (!impl_->poseProgress->isHidden())
             updatePoseProgress();
         else if (!spatialPreviewPending())
@@ -532,6 +572,21 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
     {
         statusBar()->showMessage(QString::fromUtf8(error.what()));
     }
+}
+
+bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partitionDepth)
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->sphereDemo->start({level, partitionDepth}))
+    {
+        statusBar()->showMessage(QString::fromStdString(impl_->sphereDemo->error()));
+        return false;
+    }
+    impl_->fitNextPublication = true;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Preparing Sphere stock and partitions..."));
+    return true;
 }
 
 bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& settings)
@@ -682,7 +737,7 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->preview->pending();
+    return impl_->preview->pending() || impl_->sphereDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
 {
