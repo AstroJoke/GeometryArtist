@@ -8,7 +8,9 @@ set(GA_SPATIAL_SCENE_PUBLIC_HEADERS
 set(GA_SPATIAL_SCENE_SOURCES
     src/GASpatialGrid.cpp
     src/GASpatialOctree.cpp
+    src/GASpatialSubdivisionPolicy.cpp
 )
 set(GA_SPATIAL_SCENE_OCTREE_TEST_SOURCES
     tests/GASpatialOctreeTests.cpp
 )
+set(GA_SPATIAL_SCENE_POLICY_TEST_SOURCES tests/GASpatialSubdivisionPolicyTests.cpp)

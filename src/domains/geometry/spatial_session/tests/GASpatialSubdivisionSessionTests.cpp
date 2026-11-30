@@ -291,6 +291,52 @@ void publicationWindow()
                 session.ids().size() == 9 && session.get(second),
             "Unrelated cut or maintenance invalidated");
 }
+void idlePolicy()
+{
+    auto backend = std::make_shared<Backend>();
+    GASpatialSessionPolicy policy;
+    policy.subdivision.faceLimit = 1;
+    policy.subdivision.booleanTimeLimitMs = 0;
+    policy.subdivision.idleSteps = 2;
+    policy.subdivision.maxDepth = 1;
+    GASpatialBooleanSession session(backend, policy);
+    SubdivisionReason reason = SubdivisionReason::Prepartition;
+    session.setSubdivisionCompletion([&](const auto& report) { reason = report.ticket.reason; });
+    session.insert(box(0, 2));
+    for (int i = 0; i < 10; ++i)
+        session.poll();
+    require(backend->calls == 0, "Polling advanced idle age");
+    session.submitDifference(box(10, 12), [](const auto&) {});
+    drain(session);
+    require(backend->calls == 0, "Partition started before idle limit");
+    session.submitDifference(box(10, 12), [](const auto&) {});
+    drain(session);
+    require(backend->calls == 1 && session.ids().size() == 8 && reason == SubdivisionReason::Overload, "Idle overload not scheduled");
+}
+void slowDifferenceTriggersSubdivision()
+{
+    auto backend = std::make_shared<Backend>();
+    std::promise<void> release;
+    backend->cutGate = release.get_future().share();
+    GASpatialSessionPolicy policy;
+    policy.subdivision.faceLimit = 0;
+    policy.subdivision.booleanTimeLimitMs = 1;
+    policy.subdivision.idleSteps = 1;
+    policy.subdivision.maxDepth = 1;
+    GASpatialBooleanSession session(backend, policy);
+    const auto root = session.insert(box(0, 2));
+    session.submitDifference(box(0, 1), [](const auto& r) { require(r.status == GASpatialStepStatus::Published, "Cut failed"); });
+    session.poll();
+    require(backend->cutEntered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "Cut did not enter worker");
+    std::this_thread::sleep_for(std::chrono::milliseconds(3));
+    release.set_value();
+    drain(session);
+    require(session.get(root).has_value() && backend->calls == 0, "Used leaf split too early");
+    session.submitDifference(box(10, 12), [](const auto&) {});
+    drain(session);
+    require(!session.get(root) && backend->calls == 1 && session.ids().size() == 8, "Slow leaf did not split");
+}
 } // namespace
 int main()
 {
@@ -301,6 +347,8 @@ int main()
         failureAndDuplicate();
         staleAndCancel();
         publicationWindow();
+        idlePolicy();
+        slowDifferenceTriggersSubdivision();
         std::cout << "Subdivision sessions passed\n";
     }
     catch (const std::exception& e)
