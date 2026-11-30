@@ -1,8 +1,9 @@
 #include "GACgalGeometryTestMeshes.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GADataStore.h"
-#include <array>
+#include "GASpatialBooleanSession.h"
 
+#include <array>
 #include <iostream>
 using namespace ga::cgal_test;
 using namespace ga::spatial_scene;
@@ -20,6 +21,54 @@ double volume(const GASpatialGeometry& s)
     auto mesh = std::dynamic_pointer_cast<const GAMeshDataObject>(data.access(s->exportGeometry("child", data)));
     require(mesh != nullptr, "Export failed");
     return signedVolume(*mesh);
+}
+void drain(GASpatialBooleanSession& s)
+{
+    while (s.pending())
+    {
+        s.poll();
+        s.wait();
+    }
+}
+void recursiveSessionPartition()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    const auto source = shape(*backend, 0, 4);
+    require(source->boundaryFaceCount() == 6, "Expected six native cube faces");
+    GASpatialBooleanSession session(backend);
+    const auto root = session.insert(source);
+    std::size_t failures = 0;
+    session.setSubdivisionCompletion(
+        [&](const auto& r)
+        {
+            if (r.status != GASpatialStepStatus::Published)
+            {
+                ++failures;
+                std::cerr << r.message << '\n';
+            }
+        });
+    session.requestPrepartition(2);
+    drain(session);
+    require(!failures && session.ids().size() == 64, "Real recursive partition failed");
+    double total = 0;
+    for (const auto id : session.ids())
+    {
+        total += volume(session.get(id)->geometry);
+        require(session.cell(id)->root == root && session.cell(id)->path.size() == 2, "Real topology lost");
+    }
+    require(std::abs(total - 64) < VolumeTolerance && volume(source) == 64, "Volume/source changed");
+    GASpatialStepReport report;
+    session.submitDifference(shape(*backend, -1, 1),
+                             [&](const auto& r)
+                             {
+                                 report = r;
+                             });
+    drain(session);
+    require(report.status == GASpatialStepStatus::Published && report.statistics.erased == 1 &&
+                session.ids().size() == 63,
+            "Cut did not remove partition leaf");
+    for (const auto id : session.ids())
+        require(session.cell(id)->root == root, "Cut rebuilt roots");
 }
 void realPartitions()
 {
@@ -70,6 +119,7 @@ int main()
     try
     {
         realPartitions();
+        recursiveSessionPartition();
         std::cout << "Exact CGAL partition tests passed\n";
     }
     catch (const std::exception& e)

@@ -12,6 +12,12 @@
 class GACgalSpatialGeometryAccess
 {
 public:
+    static std::size_t faces(const GACgalGeometryAdapter& resource, GAGeometryHandle handle)
+    {
+        std::lock_guard lock(resource.impl_->mutex);
+        constexpr std::size_t HalfFacetsPerFace = 2;
+        return resource.impl_->resources.at(handle)->number_of_halffacets() / HalfFacetsPerFace;
+    }
     static std::optional<ga::spatial_scene::Bounds> bounds(const GACgalGeometryAdapter& resource,
                                                            GAGeometryHandle handle)
     {
@@ -42,10 +48,11 @@ public:
 namespace ga::cgal_spatial
 {
 Snapshot::Snapshot(std::shared_ptr<GACgalGeometryAdapter> owner, GAGeometryHandle value,
-                   std::optional<ga::spatial_scene::Bounds> enclosure)
+                   std::optional<ga::spatial_scene::Bounds> enclosure, std::size_t faces)
     : resource(std::move(owner))
     , handle(value)
     , enclosure_(enclosure)
+    , faces_(faces)
 {
 }
 Snapshot::~Snapshot()
@@ -64,7 +71,8 @@ GASpatialGeometry capture(std::shared_ptr<GACgalGeometryAdapter> resource, GAGeo
 {
     HandleGuard guard{*resource, handle};
     auto bounds = GACgalSpatialGeometryAccess::bounds(*resource, handle);
-    auto result = std::make_shared<Snapshot>(resource, handle, bounds);
+    auto result =
+        std::make_shared<Snapshot>(resource, handle, bounds, GACgalSpatialGeometryAccess::faces(*resource, handle));
     guard.handle = GAInvalidGeometryHandle;
     return result;
 }

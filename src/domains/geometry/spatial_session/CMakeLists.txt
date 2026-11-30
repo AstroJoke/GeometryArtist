@@ -31,4 +31,13 @@ if(BUILD_TESTING)
     add_test(NAME ga.geometry.spatial_session COMMAND gaSpatialBooleanSessionTests)
     set_tests_properties(ga.geometry.spatial_session PROPERTIES TIMEOUT 30
         ENVIRONMENT "OMP_NUM_THREADS=2;OMP_DYNAMIC=FALSE;OMP_THREAD_LIMIT=2")
+    add_executable(gaSpatialSubdivisionSessionTests ${GA_SPATIAL_SUBDIVISION_TEST_SOURCES})
+    target_link_libraries(gaSpatialSubdivisionSessionTests PRIVATE GeometryArtist::SpatialBooleanSessionCore)
+    set_target_properties(gaSpatialSubdivisionSessionTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    if(MSVC)
+        target_compile_options(gaSpatialSubdivisionSessionTests PRIVATE /utf-8)
+    endif()
+    add_test(NAME ga.geometry.spatial_subdivision_session COMMAND gaSpatialSubdivisionSessionTests)
+    set_tests_properties(ga.geometry.spatial_subdivision_session PROPERTIES TIMEOUT 30)
 endif()

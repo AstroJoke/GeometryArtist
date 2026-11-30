@@ -3,6 +3,7 @@ set(GA_SPATIAL_SCENE_PUBLIC_HEADERS
     include/GASpatialConstants.h
     include/GASpatialGrid.h
     include/GASpatialOctree.h
+    include/GASpatialSubdivisionPolicy.h
 )
 set(GA_SPATIAL_SCENE_SOURCES
     src/GASpatialGrid.cpp

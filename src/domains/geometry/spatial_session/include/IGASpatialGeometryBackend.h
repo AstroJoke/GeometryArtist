@@ -16,6 +16,11 @@ class IGASpatialGeometrySnapshot
 public:
     virtual ~IGASpatialGeometrySnapshot() = default;
     virtual std::optional<ga::spatial_scene::Bounds> bounds() const noexcept = 0;
+    // Cached native face count, when the backend can supply it.
+    virtual std::optional<std::size_t> boundaryFaceCount() const noexcept
+    {
+        return std::nullopt;
+    }
     virtual GADataHandle exportGeometry(const char* name, GADataStore& destination) const = 0;
 };
 using GASpatialGeometry = std::shared_ptr<const IGASpatialGeometrySnapshot>;

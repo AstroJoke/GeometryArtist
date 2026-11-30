@@ -25,7 +25,7 @@ if(BUILD_TESTING)
         ENVIRONMENT "OMP_NUM_THREADS=2;OMP_DYNAMIC=FALSE;OMP_THREAD_LIMIT=2")
     add_executable(gaCgalSpatialSubdivisionTests ${GA_CGAL_SUBDIVISION_TEST_SOURCES})
     target_include_directories(gaCgalSpatialSubdivisionTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
-    target_link_libraries(gaCgalSpatialSubdivisionTests PRIVATE GeometryArtist::CgalSpatialGeometry GeometryArtist::SpatialSceneCore)
+    target_link_libraries(gaCgalSpatialSubdivisionTests PRIVATE GeometryArtist::CgalSpatialGeometry GeometryArtist::SpatialBooleanSessionCore)
     set_target_properties(gaCgalSpatialSubdivisionTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
         AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
     if(MSVC)
