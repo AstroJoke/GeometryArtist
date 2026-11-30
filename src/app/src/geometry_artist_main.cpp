@@ -13,12 +13,15 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
+#include "GAQtPoseCutDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QProgressBar>
 #include <QWheelEvent>
 #include <algorithm>
 #include <atomic>
@@ -106,6 +109,7 @@ public:
     Qt::MouseButton dragButton = Qt::NoButton;
     bool panDrag = false;
     bool fitNextPublication = false;
+    QProgressBar* poseProgress = nullptr;
     ga::render::RhiMeshWidget* viewport = nullptr;
 #endif
 };
@@ -186,7 +190,12 @@ void geomart::GeometryArtistMain::treatGUI()
             Qt::QueuedConnection);
     };
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
-        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, std::move(wakeup));
+        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, std::move(wakeup),
+        std::make_shared<GACgalSpatialMotionAdapter>());
+    impl_->poseProgress = new QProgressBar(this);
+    impl_->poseProgress->setObjectName("poseCutProgress");
+    impl_->poseProgress->hide();
+    statusBar()->addPermanentWidget(impl_->poseProgress);
 #endif
 }
 
@@ -213,6 +222,22 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    auto* poseCut = new QAction(tr("Run sampled pose cut..."), this);
+    poseCut->setObjectName("actionRunPoseCut");
+    ui_->menuEdit->addAction(poseCut);
+    connect(poseCut, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending() || impl_->preview->frame().meshes.empty() ||
+                    !impl_->importedMeshes->currentItem())
+                {
+                    statusBar()->showMessage(
+                        tr("Load a preview, select an operand, and wait for the current operation."));
+                    return;
+                }
+                if (const auto settings = gaRequestPoseCut(this))
+                    (void)runSelectedPoseCut(*settings);
+            });
     auto* fit = new QAction(tr("Fit preview"), impl_->viewport);
     fit->setObjectName("actionFitSpatialPreview");
     fit->setShortcut(QKeySequence(Qt::Key_F));
@@ -225,7 +250,13 @@ void geomart::GeometryArtistMain::treatAction()
                 (void)applySpatialViewCommand({GAViewCommandType::FitAll});
             });
     connect(ui_->actionChangeTarget, &QAction::triggered, this, [this] { (void)previewSelectedMesh(); });
-    connect(ui_->actionReset, &QAction::triggered, this, [this] { impl_->preview->cancel(); });
+    connect(ui_->actionReset, &QAction::triggered, this,
+            [this]
+            {
+                impl_->preview->cancel();
+                if (!impl_->poseProgress->isHidden())
+                    updatePoseProgress();
+            });
     connect(ui_->actionDoboolean, &QAction::triggered, this,
             [this]
             {
@@ -428,8 +459,11 @@ bool geomart::GeometryArtistMain::submitSelectedSpatialMesh(bool replace)
     const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
     const auto data = impl_->data.access(impl_->artifacts.dataHandle(artifact));
     const bool accepted = replace ? impl_->preview->load(data) : impl_->preview->subtract(data);
-    if (accepted && replace)
-        impl_->fitNextPublication = true;
+    if (accepted)
+    {
+        impl_->poseProgress->hide();
+        impl_->fitNextPublication = replace;
+    }
     statusBar()->showMessage(accepted ? tr("Preparing solid in the background...")
                                       : tr("Preview is busy or no scene is loaded."));
     return accepted;
@@ -439,6 +473,8 @@ bool geomart::GeometryArtistMain::subdividePreview(unsigned depth)
     if (spatialPreviewPending())
         return false;
     const bool accepted = impl_->preview->subdivide(depth);
+    if (accepted)
+        impl_->poseProgress->hide();
     statusBar()->showMessage(accepted
                                  ? tr("Preparing spatial partitions...")
                                  : tr("Cannot subdivide: preview is busy, empty, or the depth exceeds its policy."));
@@ -456,8 +492,11 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             refreshSpatialFrame();
         }
         if (!spatialPreviewPending())
-        {
             impl_->fitNextPublication = false;
+        if (!impl_->poseProgress->isHidden())
+            updatePoseProgress();
+        else if (!spatialPreviewPending())
+        {
             const auto error = spatialPreviewError();
             statusBar()->showMessage(error.isEmpty() ? tr("Preview ready.") : error);
         }
@@ -466,6 +505,86 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
     {
         statusBar()->showMessage(QString::fromUtf8(error.what()));
     }
+}
+
+bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& settings)
+{
+    if (spatialPreviewPending())
+        return false;
+    auto* item = impl_->importedMeshes->currentItem();
+    if (!item)
+        return false;
+    try
+    {
+        using namespace ga::coordinates;
+        const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
+        const auto data = impl_->data.access(impl_->artifacts.dataHandle(artifact));
+        GASpatialPreviewMotion motion;
+        RigidPose end;
+        end.translation = {settings.translation[0], settings.translation[1], settings.translation[2]};
+        end.rotation = axisAngle({settings.axis[0], settings.axis[1], settings.axis[2]}, settings.rotationRadians);
+        motion.waypoints = {RigidPose{}, end};
+        motion.policy.sampling.maximumTranslationStep = settings.translationStep;
+        motion.policy.sampling.maximumRotationStepRadians = settings.rotationStepRadians;
+        const bool accepted = impl_->preview->runPoses(data, std::move(motion));
+        if (accepted)
+        {
+            impl_->poseProgress->show();
+            updatePoseProgress();
+        }
+        else
+            statusBar()->showMessage(tr("Pose cut rejected: preview busy or no scene loaded."));
+        return accepted;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+std::size_t geomart::GeometryArtistMain::publishedPoseCount() const
+{
+    return impl_->preview->poseState().published;
+}
+
+void geomart::GeometryArtistMain::updatePoseProgress()
+{
+    const auto state = impl_->preview->poseState();
+    if (state.status == GASpatialPreviewPoseStatus::Preparing)
+    {
+        impl_->poseProgress->setRange(0, 0);
+        statusBar()->showMessage(tr("Preparing sampled poses in the background..."));
+        return;
+    }
+
+    impl_->poseProgress->setRange(0, static_cast<int>(std::max<std::size_t>(1, state.planned)));
+    impl_->poseProgress->setValue(static_cast<int>(state.published));
+    QString status;
+    switch (state.status)
+    {
+    case GASpatialPreviewPoseStatus::Running:
+        status = tr("Running");
+        break;
+    case GASpatialPreviewPoseStatus::Completed:
+        status = tr("Completed");
+        break;
+    case GASpatialPreviewPoseStatus::Cancelled:
+        status = tr("Cancelled (published cuts retained)");
+        break;
+    case GASpatialPreviewPoseStatus::Failed:
+        status = tr("Failed");
+        break;
+    case GASpatialPreviewPoseStatus::Stale:
+        status = tr("Stale");
+        break;
+    default:
+        return;
+    }
+    QString message = tr("%1 — %2 of %3 samples published").arg(status).arg(state.published).arg(state.planned);
+    const auto error = spatialPreviewError();
+    if (!error.isEmpty())
+        message += QStringLiteral(" — ") + error;
+    statusBar()->showMessage(message);
 }
 
 void geomart::GeometryArtistMain::refreshSpatialFrame()

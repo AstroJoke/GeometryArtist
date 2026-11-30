@@ -2,7 +2,11 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include <QDialog>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QProgressBar>
+#include <QStatusBar>
 #include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -248,6 +252,52 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     finishPreview(window);
     check(!window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7, "Invalid solid replaced preview");
     check(window.spatialCameraMatrix() == userView, "Failed replacement reset the camera");
+    list->setCurrentRow(3);
+    auto* poseAction = window.findChild<QAction*>("actionRunPoseCut");
+    check(poseAction && window.findChild<QMenu*>("menuEdit")->actions().contains(poseAction) && poseAction->isEnabled(),
+          "Missing pose action");
+    bool poseDialogOpened = false;
+    QTimer::singleShot(0, &window,
+                       [&]
+                       {
+                           if (auto* dialog = window.findChild<QDialog*>("poseCutDialog"))
+                           {
+                               poseDialogOpened = true;
+                               dialog->reject();
+                           }
+                       });
+    poseAction->trigger();
+    check(poseDialogOpened && !window.spatialPreviewPending(), "Cancelled pose dialog started work");
+    QTimer::singleShot(0, &window,
+                       [&]
+                       {
+                           if (auto* dialog = window.findChild<QDialog*>("poseCutDialog"))
+                           {
+                               dialog->findChild<QDoubleSpinBox*>("poseTranslationX")->setValue(.5);
+                               dialog->findChild<QDoubleSpinBox*>("poseTranslationStep")->setValue(.25);
+                               dialog->findChild<QDoubleSpinBox*>("poseAngle")->setValue(10);
+                               dialog->findChild<QDoubleSpinBox*>("poseRotationStep")->setValue(10);
+                               dialog->accept();
+                           }
+                       });
+    poseAction->trigger();
+    check(window.spatialPreviewPending(), "Pose menu did not start worker");
+    auto* progress = window.findChild<QProgressBar*>("poseCutProgress");
+    check(progress && !progress->isHidden() && progress->minimum() == 0 && progress->maximum() == 0,
+          "Preparing pose cut has no busy indicator");
+    check(!window.runSelectedPoseCut({}), "Busy pose submission accepted");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 3,
+          "Pose menu did not publish all samples");
+    check(progress->maximum() == 3 && progress->value() == 3 && window.statusBar()->currentMessage().contains("Completed"),
+          "Completed pose progress not delivered");
+    check(window.spatialCameraMatrix() == userView, "Pose sequence reset user camera");
+    check(window.runSelectedPoseCut({}), "Prestart Stop fixture rejected");
+    stop->trigger();
+    finishPreview(window);
+    check(window.publishedPoseCount() == 0 && progress->value() == 0 &&
+              window.statusBar()->currentMessage().contains("Cancelled"), "Prestart Stop published a sample");
+
     list->setCurrentRow(2);
     preview->trigger();
     stop->trigger();
@@ -258,9 +308,26 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     preview->trigger();
     finishPreview(window);
     check(window.spatialCameraMatrix() == orbited, "Successful replacement did not fit the reloaded stock");
+    check(progress->isHidden(), "Static load kept showing a previous pose run");
+    check(window.subdividePreview(1), "Prefix fixture subdivision rejected");
+    finishPreview(window);
+    list->setCurrentRow(3);
+    const auto stopAfterFirst = QObject::connect(progress, &QProgressBar::valueChanged, &window, [&](int published)
+    {
+        if (published == 1)
+            stop->trigger();
+    });
+    check(window.runSelectedPoseCut({}), "Mid-run Stop fixture rejected");
+    finishPreview(window);
+    QObject::disconnect(stopAfterFirst);
+    check(window.publishedPoseCount() == 1 && progress->value() == 1 && progress->maximum() > 1 &&
+              window.statusBar()->currentMessage().contains("Cancelled"), "Stop lost the published sample count");
+    check(window.displayedMeshCount() == 7 && window.spatialPreviewError().isEmpty(),
+          "Stop lost the cut made by the first sample");
     preview->trigger(); // Destroy the receiver with a pending wakeup.
 #else
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
+    check(!window.findChild<QAction*>("actionRunPoseCut"), "Pose command present without a preview");
 #endif
 }
 } // namespace

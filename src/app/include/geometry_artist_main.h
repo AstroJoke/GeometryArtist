@@ -5,6 +5,7 @@
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+#include "GAPoseCutSettings.h"
 #include "GAViewTypes.h"
 #include <array>
 #include <optional>
@@ -47,6 +48,8 @@ public Q_SLOTS:
 public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
+    [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);
+    [[nodiscard]] std::size_t publishedPoseCount() const;
     [[nodiscard]] bool previewSelectedMesh();
     [[nodiscard]] bool subtractSelectedMesh();
     [[nodiscard]] bool subdividePreview(unsigned depth = 1);
@@ -66,6 +69,7 @@ private:
 #ifdef GA_APP_SPATIAL_PREVIEW
     bool submitSelectedSpatialMesh(bool replace);
     void pumpSpatialPreview();
+    void updatePoseProgress();
     void refreshSpatialFrame();
 #endif
     class Impl;
