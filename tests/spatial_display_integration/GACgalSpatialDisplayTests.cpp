@@ -2,6 +2,7 @@
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GASpatialBooleanSession.h"
 #include "GASpatialDisplayBridge.h"
+#include "GASpatialPreviewSession.h"
 
 #include <future>
 #include <iostream>
@@ -35,6 +36,44 @@ void sync(GASpatialDisplayBridge& bridge)
                              })
                       .get();
     require(bridge.publish(result), "Display publish failed");
+}
+void preview()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend);
+    auto drainPreview = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    std::shared_ptr<const GADataObject> source = cube(0, 2);
+    require(model.load(source), "Preview load failed");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 1, "Loaded preview missing");
+    require(model.subdivide(1), "Preview partition rejected");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 8, "Preview partition failed");
+    require(model.subtract(cube(-1, 1)), "Preview difference rejected");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 7, "Preview deletion missing");
+    auto previous = model.frame();
+    const auto bounds = model.bounds();
+    require(bounds && bounds->min[0] == 0 && bounds->max[0] == 2, "Published bounds missing");
+    require(model.load(mesh({0, 0, 0, 1, 0, 0, 0, 1, 0}, {0, 1, 2})), "Invalid input not queued");
+    drainPreview();
+    require(!model.error().empty() && model.frame().meshes[0].geometry == previous.meshes[0].geometry,
+            "Invalid load replaced state");
+    require(model.subtract(cube(-1, 3)), "Previous solid unavailable after failed load");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.empty() && !model.bounds(),
+            "Full subtraction retained a visible solid or bounds");
+    require(model.load(cube(3, 4)), "Replacement after full subtraction rejected");
+    drainPreview();
+    require(model.frame().meshes.size() == 1 && model.bounds() && model.bounds()->min[0] == 3,
+            "Replacement bounds or geometry missing");
 }
 void test()
 {
@@ -98,6 +137,7 @@ int main()
     try
     {
         test();
+        preview();
     }
     catch (const std::exception& e)
     {

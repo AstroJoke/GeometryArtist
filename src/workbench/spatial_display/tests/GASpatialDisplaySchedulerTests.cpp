@@ -1,6 +1,7 @@
 #include "GADataStore.h"
 #include "GAMeshDataObject.h"
 #include "GASpatialDisplayScheduler.h"
+#include "GASpatialPreviewSession.h"
 #include "GASpatialBooleanSession.h"
 
 #include <atomic>
@@ -54,16 +55,24 @@ public:
 class Backend : public IGASpatialGeometryBackend
 {
 public:
+    std::shared_ptr<Gate> gate;
+    std::shared_ptr<Shape> shape = std::make_shared<Shape>();
+    mutable std::atomic<unsigned> imports = 0;
+    const std::thread::id owner = std::this_thread::get_id();
     GASpatialGeometryResult importGeometry(const GADataObject&) const override
     {
-        return {};
+        require(std::this_thread::get_id() != owner, "Import ran on owner");
+        ++imports;
+        if (gate)
+            gate->block();
+        return {GAGeometryStatus::Success, shape, {}};
     }
     std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry&) const override
     {
         return {};
     }
 };
-void drain(GASpatialDisplayScheduler& value)
+template <class T> void drain(T& value)
 {
     while (value.pending())
     {
@@ -135,12 +144,59 @@ void scheduler()
     drain(display);
     require(display.frame().meshes.size() == 2, "Scheduler could not resume after clear");
 }
+void previewCancellation()
+{
+    auto backend = std::make_shared<Backend>();
+    GASpatialPreviewSession preview(backend);
+    auto data = std::make_shared<GAMeshDataObject>();
+    require(preview.load(data), "Load rejected");
+    require(!preview.load(data), "Busy load accepted");
+    preview.cancel();
+    drain(preview);
+    require(backend->imports == 0 && preview.frame().meshes.empty(), "Cancelled queued import executed");
+    backend->gate = std::make_shared<Gate>();
+    require(preview.load(data), "Load retry rejected");
+    preview.poll();
+    require(backend->gate->entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "Import not background");
+    preview.cancel();
+    backend->gate->release.set_value();
+    drain(preview);
+    require(preview.frame().meshes.empty(), "Cancelled import published");
+    backend->gate.reset();
+    require(preview.load(data), "Restart rejected");
+    drain(preview);
+    require(preview.frame().meshes.size() == 1 && preview.error().empty(), "Restarted preview missing");
+    const auto old = preview.frame().meshes[0].geometry;
+    backend->shape = std::make_shared<Shape>();
+    backend->shape->fail = true;
+    require(preview.load(data), "Failing display load rejected");
+    drain(preview);
+    require(!preview.error().empty() && preview.frame().meshes[0].geometry == old,
+            "Failed replacement display lost previous frame");
+    bool wrongThreadRejected = std::async(std::launch::async,
+                                          [&]
+                                          {
+                                              try
+                                              {
+                                                  preview.load(data);
+                                              }
+                                              catch (const std::logic_error&)
+                                              {
+                                                  return true;
+                                              }
+                                              return false;
+                                          })
+                                   .get();
+    require(wrongThreadRejected, "Preview accepted wrong owner");
+}
 } // namespace
 int main()
 {
     try
     {
         scheduler();
+        previewCancellation();
     }
     catch (const std::exception& e)
     {
