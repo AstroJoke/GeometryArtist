@@ -1,0 +1,126 @@
+#include "GACgalSpatialMotionAdapter.h"
+
+#include "GACgalCoordinateAdapter.h"
+#include "GACgalCoordinateInternal.h"
+#include "GACgalSpatialGeometryInternal.h"
+
+#include <CGAL/number_utils.h>
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+
+namespace
+{
+using namespace ga::cgal_spatial;
+using namespace ga::cgal_geometry;
+void validate(const GASpatialMotionRequest& request)
+{
+    const auto& t = request.translation;
+    if (!request.source || !std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z))
+        throw std::invalid_argument("Invalid motion input");
+    if (request.operation != GASpatialMotionOperation::Placement &&
+        request.operation != GASpatialMotionOperation::ConvexTranslation)
+        throw std::invalid_argument("Unknown motion operation");
+    if (request.operation == GASpatialMotionOperation::Placement && (t.x != 0 || t.y != 0 || t.z != 0))
+        throw std::invalid_argument("Placement cannot ignore displacement");
+}
+GASpatialGeometryResult failure(const GAGeometryResult& result)
+{
+    return {result.status, {}, result.message ? result.message : "Motion geometry construction failed"};
+}
+void include(ga::spatial_scene::Bounds& bounds, const Kernel::Point_3& point)
+{
+    const std::pair<double, double> intervals[] = {CGAL::to_interval(CGAL::exact(point.x())),
+                                                   CGAL::to_interval(CGAL::exact(point.y())),
+                                                   CGAL::to_interval(CGAL::exact(point.z()))};
+    for (int axis = 0; axis < ga::spatial_scene::topology::kAxisCount; ++axis)
+    {
+        bounds.min[axis] = std::min(bounds.min[axis], intervals[axis].first);
+        bounds.max[axis] = std::max(bounds.max[axis], intervals[axis].second);
+    }
+}
+} // namespace
+std::optional<ga::spatial_scene::Bounds>
+GACgalSpatialMotionAdapter::enclose(const GASpatialMotionRequest& request) const
+{
+    validate(request);
+    if (!std::dynamic_pointer_cast<const Snapshot>(request.source))
+        throw std::invalid_argument("Foreign motion snapshot");
+    const auto transform = ga::cgal_coordinates::exactSnapshot(request.localToScene);
+    const auto local = request.source->bounds();
+    if (!local)
+        return std::nullopt;
+    constexpr double Infinity = std::numeric_limits<double>::infinity();
+    ga::spatial_scene::Bounds result{{Infinity, Infinity, Infinity}, {-Infinity, -Infinity, -Infinity}};
+    const auto& t = request.translation;
+    const Kernel::Vector_3 translation(t.x, t.y, t.z);
+    // Eight corners enclose an affine box; both endpoint enclosures cover a translation sweep.
+    for (unsigned char corner = 0; corner < ga::spatial_scene::topology::kChildCount; ++corner)
+    {
+        std::array<double, ga::spatial_scene::topology::kAxisCount> xyz;
+        for (int axis = 0; axis < ga::spatial_scene::topology::kAxisCount; ++axis)
+            xyz[axis] = corner & ga::spatial_scene::topology::highSideMask(axis) ? local->max[axis] : local->min[axis];
+        const auto point = transform.transform(Kernel::Point_3(xyz[0], xyz[1], xyz[2]));
+        include(result, point);
+        include(result, point + translation);
+    }
+    if (!result.valid())
+        throw std::invalid_argument("Motion has no finite enclosure");
+    return result;
+}
+GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotionRequest& request) const
+{
+    try
+    {
+        validate(request);
+        const auto source = std::dynamic_pointer_cast<const Snapshot>(request.source);
+        if (!source)
+            return {GAGeometryStatus::InvalidArgument, {}, "Foreign motion snapshot"};
+        auto resource = std::make_shared<GACgalGeometryAdapter>();
+        const auto copy = resource->copyGeometryFrom(*source->resource, source->handle);
+        if (copy.status != GAGeometryStatus::Success)
+            return failure(copy);
+        HandleGuard input(*resource, copy.output);
+        GACgalCoordinateAdapter placement(*resource);
+        const auto begin = placement.createPlaced(copy.output, request.localToScene);
+        if (begin.status != GAGeometryStatus::Success)
+            return failure(begin);
+        const auto& t = request.translation;
+        if (request.operation == GASpatialMotionOperation::Placement || (t.x == 0 && t.y == 0 && t.z == 0))
+            return {GAGeometryStatus::Success, capture(resource, begin.output), {}};
+
+        HandleGuard beginGuard(*resource, begin.output);
+        // A nonempty gap means the endpoint hull would fill a concavity or cavity.
+        const auto hull = resource->computeHull(&begin.output, 1);
+        if (hull.status != GAGeometryStatus::Success)
+            return failure(hull);
+        HandleGuard hullGuard(*resource, hull.output);
+        const auto gap = resource->apply(GABooleanOperation::Difference, hull.output, begin.output);
+        if (gap.status != GAGeometryStatus::Success)
+            return failure(gap);
+        if (capture(resource, gap.output)->bounds())
+            return {GAGeometryStatus::Unsupported, {}, "Translation hull requires convex geometry"};
+
+        auto endPath = request.localToScene;
+        endPath.steps.push_back({{t, {}}, false, {}});
+        const auto end = placement.createPlaced(copy.output, endPath);
+        if (end.status != GAGeometryStatus::Success)
+            return failure(end);
+        HandleGuard endGuard(*resource, end.output);
+        const std::array endpoints{begin.output, end.output};
+        const auto swept = resource->computeHull(endpoints.data(), endpoints.size());
+        if (swept.status != GAGeometryStatus::Success)
+            return failure(swept);
+        return {GAGeometryStatus::Success, capture(resource, swept.output), {}};
+    }
+    catch (const std::invalid_argument& error)
+    {
+        return {GAGeometryStatus::InvalidArgument, {}, error.what()};
+    }
+    catch (const std::exception& error)
+    {
+        return {GAGeometryStatus::Failed, {}, error.what()};
+    }
+}
