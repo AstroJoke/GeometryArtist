@@ -1,0 +1,33 @@
+#include "GASpatialMotionPreparation.h"
+
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+GASpatialMotionPreparation::GASpatialMotionPreparation(std::shared_ptr<const IGASpatialMotionBackend> backend,
+                                                       GASpatialMotionRequest request)
+    : backend_(std::move(backend))
+    , request_(std::move(request))
+{
+    if (!backend_ || !request_.source)
+        throw std::invalid_argument("Missing motion backend or geometry");
+    const auto& t = request_.translation;
+    if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z))
+        throw std::invalid_argument("Motion displacement must be finite");
+    if (request_.operation != GASpatialMotionOperation::Placement &&
+        request_.operation != GASpatialMotionOperation::ConvexTranslation)
+        throw std::invalid_argument("Unknown motion operation");
+    if (request_.operation == GASpatialMotionOperation::Placement && (t.x != 0 || t.y != 0 || t.z != 0))
+        throw std::invalid_argument("Placement cannot silently ignore displacement");
+    bounds_ = backend_->enclose(request_);
+    if (bounds_ && !bounds_->valid())
+        throw std::invalid_argument("Invalid motion enclosure");
+}
+std::optional<ga::spatial_scene::Bounds> GASpatialMotionPreparation::bounds() const noexcept
+{
+    return bounds_;
+}
+GASpatialGeometryResult GASpatialMotionPreparation::prepare() const
+{
+    return backend_->prepare(request_);
+}

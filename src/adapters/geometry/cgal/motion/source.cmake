@@ -1,0 +1,3 @@
+set(GA_CGAL_MOTION_HEADERS include/GACgalSpatialMotionAdapter.h)
+set(GA_CGAL_MOTION_SOURCES src/GACgalSpatialMotionAdapter.cpp)
+set(GA_CGAL_MOTION_TEST_SOURCES tests/GACgalSpatialMotionTests.cpp)
