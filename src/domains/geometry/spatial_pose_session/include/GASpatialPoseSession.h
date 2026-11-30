@@ -1,0 +1,59 @@
+#pragma once
+#include "GASpatialBooleanSession.h"
+#include "GASpatialPoseSequence.h"
+
+enum class GASpatialPoseStatus
+{
+    Completed,
+    Failed,
+    Cancelled,
+    Stale
+};
+struct GASpatialPoseProgress
+{
+    std::uint64_t sequence = 0;
+    std::size_t index = 0;
+    ga::coordinates::RigidPose pose;
+    GASpatialStepReport step;
+};
+struct GASpatialPoseReport
+{
+    std::uint64_t sequence = 0;
+    GASpatialPoseStatus status = GASpatialPoseStatus::Failed;
+    std::size_t planned = 0, published = 0;
+    GASpatialStepStatistics totals;
+    ga::session::StepClock::time_point started, completed;
+    std::optional<GASpatialStepReport> lastStep;
+    std::string message;
+};
+using GASpatialPoseCompletion = std::function<void(const GASpatialPoseReport&)>;
+using GASpatialPoseProgressCallback = std::function<void(const GASpatialPoseProgress&)>;
+// Domain runner owns its foreground queue, submitting the next sample only after publication.
+// Preserve completed cuts on failure; no rollback. Owner-only, non-reentrant callbacks; read-only scene access.
+class GASpatialPoseSession
+{
+public:
+    GASpatialPoseSession(std::shared_ptr<const IGASpatialGeometryBackend> geometry,
+                         std::shared_ptr<const IGASpatialMotionBackend> motion, GASpatialSessionPolicy policy = {},
+                         ga::session::Wakeup wakeup = {});
+    ~GASpatialPoseSession();
+    GASpatialPoseSession(const GASpatialPoseSession&) = delete;
+    GASpatialPoseSession& operator=(const GASpatialPoseSession&) = delete;
+    const GASpatialBooleanSession& scene() const;
+    ga::spatial_scene::ObjectId insert(GASpatialGeometry geometry);
+    bool erase(ga::spatial_scene::ObjectId id);
+    void clear();
+    void requestPrepartition(unsigned depth = 1);
+    void setSubdivisionCompletion(GASpatialSubdivisionCompletion complete);
+    bool start(std::shared_ptr<const GASpatialPoseSequence> sequence, GASpatialPoseCompletion complete,
+               GASpatialPoseProgressCallback progress = {});
+    bool poll();
+    void wait();
+    void cancel();
+    bool active() const;
+    bool pending() const;
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+};

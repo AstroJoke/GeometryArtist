@@ -1,3 +1,3 @@
 set(GA_SPATIAL_MOTION_CONTRACT_HEADERS include/IGASpatialMotionBackend.h)
-set(GA_SPATIAL_MOTION_HEADERS include/GASpatialMotionPreparation.h)
-set(GA_SPATIAL_MOTION_SOURCES src/GASpatialMotionPreparation.cpp)
+set(GA_SPATIAL_MOTION_HEADERS include/GASpatialMotionPreparation.h include/GASpatialPoseSequence.h)
+set(GA_SPATIAL_MOTION_SOURCES src/GASpatialMotionPreparation.cpp src/GASpatialPoseSequence.cpp)
