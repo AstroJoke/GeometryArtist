@@ -1,0 +1,3 @@
+set(GA_SPATIAL_DISPLAY_HEADERS ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialDisplayBridge.h)
+set(GA_SPATIAL_DISPLAY_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialDisplayBridge.cpp)
+set(GA_SPATIAL_DISPLAY_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/tests/GASpatialDisplayBridgeTests.cpp)

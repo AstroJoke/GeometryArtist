@@ -1,0 +1,22 @@
+include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
+add_library(gaWorkbenchSpatialDisplay STATIC ${GA_SPATIAL_DISPLAY_HEADERS} ${GA_SPATIAL_DISPLAY_SOURCES})
+add_library(GeometryArtist::WorkbenchSpatialDisplay ALIAS gaWorkbenchSpatialDisplay)
+target_include_directories(gaWorkbenchSpatialDisplay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(gaWorkbenchSpatialDisplay PUBLIC GeometryArtist::SpatialBooleanSessionCore GeometryArtist::MeshRenderContracts
+    PRIVATE GeometryArtist::DataCore)
+set_target_properties(gaWorkbenchSpatialDisplay PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+    POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+if(MSVC)
+    target_compile_options(gaWorkbenchSpatialDisplay PRIVATE /utf-8)
+endif()
+if(BUILD_TESTING)
+    add_executable(gaSpatialDisplayBridgeTests ${GA_SPATIAL_DISPLAY_TEST_SOURCES})
+    target_link_libraries(gaSpatialDisplayBridgeTests PRIVATE GeometryArtist::WorkbenchSpatialDisplay)
+    set_target_properties(gaSpatialDisplayBridgeTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    if(MSVC)
+        target_compile_options(gaSpatialDisplayBridgeTests PRIVATE /utf-8)
+    endif()
+    add_test(NAME ga.workbench.spatial_display COMMAND gaSpatialDisplayBridgeTests)
+    set_tests_properties(ga.workbench.spatial_display PROPERTIES TIMEOUT 30)
+endif()

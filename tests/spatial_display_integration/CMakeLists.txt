@@ -1,0 +1,11 @@
+include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
+add_executable(gaCgalSpatialDisplayTests ${GA_CGAL_SPATIAL_DISPLAY_TEST_SOURCES})
+target_link_libraries(gaCgalSpatialDisplayTests PRIVATE GeometryArtist::WorkbenchSpatialDisplay GeometryArtist::CgalSpatialGeometry)
+target_include_directories(gaCgalSpatialDisplayTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src/adapters/geometry/cgal/tests")
+set_target_properties(gaCgalSpatialDisplayTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+    AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+if(MSVC)
+    target_compile_options(gaCgalSpatialDisplayTests PRIVATE /utf-8)
+endif()
+add_test(NAME ga.workbench.cgal_spatial_display COMMAND gaCgalSpatialDisplayTests)
+set_tests_properties(ga.workbench.cgal_spatial_display PROPERTIES TIMEOUT 120 ENVIRONMENT "OMP_NUM_THREADS=2")
