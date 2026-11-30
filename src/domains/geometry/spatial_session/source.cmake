@@ -1,4 +1,4 @@
-set(GA_SPATIAL_GEOMETRY_HEADERS include/IGASpatialGeometryBackend.h)
+set(GA_SPATIAL_GEOMETRY_HEADERS include/IGASpatialGeometryBackend.h include/IGASpatialSubdivisionBackend.h)
 set(GA_SPATIAL_SESSION_HEADERS include/GASpatialBooleanSession.h)
 set(GA_SPATIAL_SESSION_SOURCES src/GASpatialBooleanSession.cpp)
 set(GA_SPATIAL_SESSION_TEST_SOURCES tests/GASpatialBooleanSessionTests.cpp)

@@ -1,4 +1,5 @@
 set(GA_CGAL_SPATIAL_HEADERS include/GACgalSpatialGeometryAdapter.h)
-set(GA_CGAL_SPATIAL_SOURCES src/GACgalSpatialGeometryAdapter.cpp)
+set(GA_CGAL_SPATIAL_SOURCES src/GACgalSpatialGeometryAdapter.cpp src/GACgalSpatialSubdivision.cpp)
 set(GA_CGAL_SPATIAL_TEST_SOURCES tests/GACgalSpatialSessionTests.cpp)
+set(GA_CGAL_SUBDIVISION_TEST_SOURCES tests/GACgalSpatialSubdivisionTests.cpp)
 set(GA_CGAL_SPATIAL_PRIVATE_HEADERS src/GACgalSpatialGeometryInternal.h)
