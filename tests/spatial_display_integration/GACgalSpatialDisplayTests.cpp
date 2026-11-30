@@ -1,5 +1,6 @@
 #include "GACgalGeometryTestMeshes.h"
 #include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialMotionAdapter.h"
 #include "GASpatialBooleanSession.h"
 #include "GASpatialDisplayBridge.h"
 #include "GASpatialPreviewSession.h"
@@ -53,6 +54,7 @@ void preview()
     require(model.load(source), "Preview load failed");
     drainPreview();
     require(model.error().empty() && model.frame().meshes.size() == 1, "Loaded preview missing");
+    require(!model.runPoses(cube(0, 1), {}), "Static-only preview accepted motion");
     require(model.subdivide(1), "Preview partition rejected");
     drainPreview();
     require(model.error().empty() && model.frame().meshes.size() == 8, "Preview partition failed");
@@ -74,6 +76,84 @@ void preview()
     drainPreview();
     require(model.frame().meshes.size() == 1 && model.bounds() && model.bounds()->min[0] == 3,
             "Replacement bounds or geometry missing");
+}
+void posePreview()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>());
+    const auto drainPreview = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Idle, "Unexpected initial pose state");
+    require(model.load(cube(0, 2)), "Pose stock rejected");
+    drainPreview();
+    std::shared_ptr<const GADataObject> cutter = cube(-1, 1);
+    GASpatialPreviewMotion motion;
+    ga::coordinates::RigidPose end;
+    end.translation = {.5, 0, 0};
+    end.rotation = ga::coordinates::axisAngle({0, 0, 1}, .2);
+    motion.waypoints = {{}, end};
+    motion.policy.sampling.maximumTranslationStep = .25;
+    motion.policy.sampling.maximumRotationStepRadians = .2;
+    const auto stockFrame = model.frame();
+    auto request = motion;
+    require(model.runPoses(cutter, request), "Pose command rejected");
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Preparing, "Pose command not preparing");
+    request.waypoints.clear();
+    require(!model.load(cube(0, 2)) && !model.subtract(cutter) && !model.subdivide(1), "Pose failed to reserve scene");
+    drainPreview();
+    const auto state = model.poseState();
+    require(model.error().empty() && state.status == GASpatialPreviewPoseStatus::Completed && state.planned == 3 &&
+                state.published == 3 && state.report && state.report->totals.booleans > 0,
+            "Pose result/report missing");
+    require(state.latest && state.latest->index == 2, "Last pose progress missing");
+    auto frame = model.frame();
+    require(frame.meshes.size() == 1 && frame.meshes.front().geometry != stockFrame.meshes.front().geometry,
+            "Preview still displays the stock from before the pose sequence");
+    auto invalid = motion;
+    invalid.policy.sampling.maximumTranslationStep = 0;
+    require(model.runPoses(cutter, invalid), "Invalid pose request not sent for validation");
+    drainPreview();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && !model.poseState().report &&
+                !model.error().empty(),
+            "Sampling failure missing");
+    require(frame.meshes[0].geometry == model.frame().meshes[0].geometry, "Sampling failure changed scene");
+    require(model.runPoses(cutter, motion), "Prestart cancellation fixture");
+    model.cancel();
+    drainPreview();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Cancelled && model.poseState().published == 0 &&
+                !model.poseState().report,
+            "Cancelled preparation published cuts");
+    require(model.load(cube(0, 2)), "Prefix fixture reload");
+    drainPreview();
+    const auto reloaded = model.frame();
+    require(model.runPoses(cutter, motion), "Prefix fixture start");
+    while (model.poseState().published == 0 && model.pending())
+    {
+        model.poll();
+        model.wait();
+    }
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Running && model.poseState().published == 1, "First sample not observed independently");
+    model.cancel();
+    drainPreview();
+    const auto cancelled = model.poseState();
+    require(cancelled.status == GASpatialPreviewPoseStatus::Cancelled && cancelled.report &&
+                cancelled.report->published == 1,
+            "Cancellation did not preserve the published prefix");
+    const auto prefix = model.frame();
+    require(model.error().empty() && prefix.meshes.size() == 1 &&
+                prefix.meshes.front().geometry != reloaded.meshes.front().geometry,
+            "Cancelled prefix not displayed");
+    require(model.subtract(cutter), "Static difference unavailable after pose cancellation");
+    drainPreview();
+    require(model.error().empty() && model.poseState().report &&
+                model.poseState().report->sequence == cancelled.report->sequence,
+            "Static difference failed or discarded the last pose report");
 }
 void test()
 {
@@ -138,6 +218,7 @@ int main()
     {
         test();
         preview();
+        posePreview();
     }
     catch (const std::exception& e)
     {

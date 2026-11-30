@@ -2,7 +2,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
 add_library(gaWorkbenchSpatialDisplay STATIC ${GA_SPATIAL_DISPLAY_HEADERS} ${GA_SPATIAL_DISPLAY_SOURCES})
 add_library(GeometryArtist::WorkbenchSpatialDisplay ALIAS gaWorkbenchSpatialDisplay)
 target_include_directories(gaWorkbenchSpatialDisplay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(gaWorkbenchSpatialDisplay PUBLIC GeometryArtist::SpatialBooleanSessionCore GeometryArtist::MeshRenderContracts
+target_link_libraries(gaWorkbenchSpatialDisplay PUBLIC GeometryArtist::SpatialPoseSessionCore GeometryArtist::MeshRenderContracts
     PRIVATE GeometryArtist::DataCore GeometryArtist::OperationSessionCore)
 set_target_properties(gaWorkbenchSpatialDisplay PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)

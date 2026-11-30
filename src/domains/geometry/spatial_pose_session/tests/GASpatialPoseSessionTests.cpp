@@ -241,6 +241,7 @@ void orderedReplayAndFailure()
                     }),
                 "Start rejected");
         require(!session.start(plan, [](const auto&) {}), "Busy runner accepted second sequence");
+        require(!session.submitDifference(control->expectedSource), "Static cut interrupted active sequence");
         bool editRejected = false;
         try
         {

@@ -1,19 +1,49 @@
 #pragma once
 
-#include "GASpatialBooleanSession.h"
+#include "GASpatialPoseSession.h"
 #include "GASpatialDisplayBridge.h"
+
+// The request owns the coordinate path and waypoints used for sampling.
+struct GASpatialPreviewMotion
+{
+    ga::coordinates::FrameId sourceFrame;
+    ga::coordinates::FrameTransformSnapshot parentToScene;
+    std::vector<ga::coordinates::RigidPose> waypoints;
+    GASpatialPoseSequencePolicy policy;
+};
+enum class GASpatialPreviewPoseStatus
+{
+    Idle,
+    Preparing,
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+    Stale
+};
+struct GASpatialPreviewPoseState
+{
+    GASpatialPreviewPoseStatus status = GASpatialPreviewPoseStatus::Idle;
+    std::size_t planned = 0, published = 0;
+    std::string message;
+    std::optional<GASpatialPoseProgress> latest;
+    std::optional<GASpatialPoseReport> report;
+};
 
 // The owner submits immutable inputs and polls for published frames. Busy sessions reject new commands.
 class GASpatialPreviewSession
 {
 public:
     GASpatialPreviewSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
-                            GASpatialSessionPolicy policy = {}, ga::session::Wakeup wakeup = {});
+                            GASpatialSessionPolicy policy = {}, ga::session::Wakeup wakeup = {},
+                            std::shared_ptr<const IGASpatialMotionBackend> motion = {});
     ~GASpatialPreviewSession();
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
     bool load(std::shared_ptr<const GADataObject> data);
     bool subtract(std::shared_ptr<const GADataObject> data);
+    bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
+    GASpatialPreviewPoseState poseState() const;
     bool subdivide(unsigned depth = 1);
     bool poll();   // True when a new frame is available.
     void wait();   // For headless consumers draining background work.
@@ -25,7 +55,8 @@ public:
     std::string error() const;
 
 private:
-    bool submit(std::shared_ptr<const GADataObject> data, bool replace);
+    bool submit(std::shared_ptr<const GADataObject> data, bool replace,
+                std::optional<GASpatialPreviewMotion> motion = {});
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

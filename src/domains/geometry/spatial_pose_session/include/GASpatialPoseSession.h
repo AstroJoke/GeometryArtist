@@ -36,6 +36,9 @@ public:
     GASpatialPoseSession(std::shared_ptr<const IGASpatialGeometryBackend> geometry,
                          std::shared_ptr<const IGASpatialMotionBackend> motion, GASpatialSessionPolicy policy = {},
                          ga::session::Wakeup wakeup = {});
+    // A static-only session supports edits and differences without a motion backend.
+    explicit GASpatialPoseSession(std::shared_ptr<const IGASpatialGeometryBackend> geometry,
+                                  GASpatialSessionPolicy policy = {}, ga::session::Wakeup wakeup = {});
     ~GASpatialPoseSession();
     GASpatialPoseSession(const GASpatialPoseSession&) = delete;
     GASpatialPoseSession& operator=(const GASpatialPoseSession&) = delete;
@@ -43,6 +46,7 @@ public:
     ga::spatial_scene::ObjectId insert(GASpatialGeometry geometry);
     bool erase(ga::spatial_scene::ObjectId id);
     void clear();
+    bool submitDifference(GASpatialGeometry operand, GASpatialStepCompletion complete = {});
     void requestPrepartition(unsigned depth = 1);
     void setSubdivisionCompletion(GASpatialSubdivisionCompletion complete);
     bool start(std::shared_ptr<const GASpatialPoseSequence> sequence, GASpatialPoseCompletion complete,

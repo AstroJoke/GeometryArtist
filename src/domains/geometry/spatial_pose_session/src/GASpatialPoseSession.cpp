@@ -166,6 +166,11 @@ GASpatialPoseSession::GASpatialPoseSession(std::shared_ptr<const IGASpatialGeome
     if (!impl_->motion)
         throw std::invalid_argument("Missing pose motion backend");
 }
+GASpatialPoseSession::GASpatialPoseSession(std::shared_ptr<const IGASpatialGeometryBackend> geometry,
+                                           GASpatialSessionPolicy policy, ga::session::Wakeup wakeup)
+    : impl_(std::make_unique<Impl>(std::move(geometry), nullptr, policy, std::move(wakeup)))
+{
+}
 GASpatialPoseSession::~GASpatialPoseSession() = default;
 const GASpatialBooleanSession& GASpatialPoseSession::scene() const
 {
@@ -187,6 +192,24 @@ void GASpatialPoseSession::clear()
     impl_->idle();
     impl_->spatial.clear();
 }
+bool GASpatialPoseSession::submitDifference(GASpatialGeometry operand, GASpatialStepCompletion complete)
+{
+    impl_->check();
+    if (impl_->sequence || impl_->spatial.pending())
+        return false;
+    return impl_->spatial
+        .submitDifference(std::move(operand),
+                          [this, complete = std::move(complete)](const auto& report)
+                          {
+                              if (complete)
+                                  impl_->callback(
+                                      [&]
+                                      {
+                                          complete(report);
+                                      });
+                          })
+        .has_value();
+}
 void GASpatialPoseSession::requestPrepartition(unsigned depth)
 {
     impl_->idle();
@@ -205,6 +228,8 @@ bool GASpatialPoseSession::start(std::shared_ptr<const GASpatialPoseSequence> se
                                  GASpatialPoseCompletion complete, GASpatialPoseProgressCallback progress)
 {
     impl_->check();
+    if (!impl_->motion)
+        throw std::logic_error("Pose motion backend unavailable");
     if (!sequence || !complete)
         throw std::invalid_argument("Missing sequence or completion callback");
     if (impl_->sequence || impl_->spatial.pending())
