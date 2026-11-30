@@ -1,0 +1,5 @@
+set(APP_WINDOW_SOURCES src/geometry_artist_main.cpp)
+set(APP_SOURCES main.cpp ${APP_WINDOW_SOURCES})
+set(APP_HEADERS include/geometry_artist_main.h)
+set(APP_UI_FILES ui/main_window/geometry_artist_main.ui)
+set(APP_IMPORT_TEST_SOURCES tests/GAAppImportTests.cpp)

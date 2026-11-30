@@ -1,0 +1,240 @@
+#include "geometry_artist_main.h"
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+#include "GAQtRhiMeshWidget.h"
+#include <QElapsedTimer>
+#include <QImage>
+#include <QThread>
+#endif
+#include <QAction>
+#include <QApplication>
+#include <QEventLoop>
+#include <QInputDialog>
+#include <QFile>
+#include <QFileDialog>
+#include <QListWidget>
+#include <QMenu>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <iostream>
+#include <stdexcept>
+
+namespace
+{
+void check(bool condition, const char* message)
+{
+    if (!condition)
+    {
+        throw std::runtime_error(message);
+    }
+}
+
+void fixture(const QString& path, const QByteArray& content)
+{
+    QFile file(path);
+    check(file.open(QIODevice::WriteOnly), "Cannot create input fixture");
+    check(file.write(content) == content.size(), "Cannot write input fixture");
+}
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+void finishPreview(geomart::GeometryArtistMain& window)
+{
+    QEventLoop loop;
+    QTimer checkTimer, timeout;
+    checkTimer.setInterval(5);
+    timeout.setSingleShot(true);
+    bool expired = false;
+    QObject::connect(&checkTimer, &QTimer::timeout, &loop,
+                     [&]
+                     {
+                         if (!window.spatialPreviewPending())
+                             loop.quit();
+                     });
+    QObject::connect(&timeout, &QTimer::timeout, &loop,
+                     [&]
+                     {
+                         expired = true;
+                         loop.quit();
+                     });
+    checkTimer.start();
+    timeout.start(10000);
+    if (window.spatialPreviewPending())
+        loop.exec();
+    check(!expired && !window.spatialPreviewPending(), "Queued Qt wakeup did not finish preview");
+}
+QByteArray cubeOff(double lo, double hi)
+{
+    const double points[] = {lo, lo, lo, hi, lo, lo, hi, hi, lo, lo, hi, lo,
+                             lo, lo, hi, hi, lo, hi, hi, hi, hi, lo, hi, hi};
+    const unsigned faces[] = {0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+                              1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7};
+    QByteArray result = "OFF\n8 12 0\n";
+    for (int i = 0; i < 24; i += 3)
+        result += QByteArray::number(points[i]) + " " + QByteArray::number(points[i + 1]) + " " +
+                  QByteArray::number(points[i + 2]) + "\n";
+    for (int i = 0; i < 36; i += 3)
+        result += "3 " + QByteArray::number(faces[i]) + " " + QByteArray::number(faces[i + 1]) + " " +
+                  QByteArray::number(faces[i + 2]) + "\n";
+    return result;
+}
+#endif
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!viewport.uploadedMeshCount() && viewport.renderingError().isEmpty() && timer.elapsed() < 10000)
+    {
+        QApplication::processEvents();
+        QThread::msleep(1);
+    }
+    check(viewport.renderingError().isEmpty() && viewport.uploadedMeshCount() == 1, "Solid did not reach the GPU");
+    const QImage pixels = viewport.grabFramebuffer();
+    check(!pixels.isNull() && pixels.pixelColor(pixels.width() / 2, pixels.height() / 2) != pixels.pixelColor(0, 0),
+          "Solid missing from the viewport framebuffer");
+}
+#endif
+
+void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bool nativeWindow)
+{
+    geomart::GeometryArtistMain window;
+    if (nativeWindow)
+    {
+        window.resize(800, 600);
+        window.show();
+    }
+    auto* action = window.findChild<QAction*>("actionopen_file");
+    auto* menu = window.findChild<QMenu*>("menuFile");
+    auto* list = window.findChild<QListWidget*>("importedMeshList");
+    check(action && menu && list, "Missing import UI");
+    check(menu->actions().contains(action), "Open action is not in the File menu");
+    check(!action->shortcut().isEmpty(), "Missing native Open shortcut");
+    check(action->isEnabled(), "Default build-tree plugin discovery failed");
+    check(window.initializeFileImport(plugin), "Plugin initialization failed");
+    check(action->isEnabled(), "Open action disabled with a working plugin");
+
+    bool openedDialog = false;
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        openedDialog = dialog != nullptr;
+        if (dialog)
+        {
+            dialog->reject();
+        }
+    });
+    action->trigger();
+    check(openedDialog, "Open action is not connected to a file picker");
+    check(window.artifactCount() == 0 && list->count() == 0, "Cancelled dialog published data");
+
+    const QString triangle = root + QString::fromUtf8("/triangle-测试.obj");
+    fixture(triangle, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n");
+    const auto first = window.importFile(triangle);
+    check(first.status == GAFileStatus::Success, "UI import failed");
+    check(window.artifactCount() == 1 && window.dataObjectCount() == 1 && list->count() == 1,
+          "Import must publish one data object, artifact and UI item");
+    check(list->item(0)->data(Qt::UserRole).toULongLong() == first.artifact,
+          "UI item does not reference its Artifact");
+    check(list->item(0)->text().contains("3 vertices") && list->item(0)->text().contains("1 triangles"),
+          "Missing geometry counts");
+    check(QApplication::overrideCursor() == nullptr, "Import left the wait cursor active");
+
+    check(window.importFile({}).status == GAFileStatus::Cancelled, "Empty selection is not cancellation");
+    check(window.importFile(root + "/missing.obj").status == GAFileStatus::OpenFailed, "Missing file status");
+    const QString invalid = root + "/invalid.obj";
+    fixture(invalid, "not a mesh\n");
+    check(window.importFile(invalid).status == GAFileStatus::ParseFailed, "Malformed file status");
+    check(window.artifactCount() == 1 && window.dataObjectCount() == 1 && list->count() == 1,
+          "Cancelled/failed imports changed workbench state");
+    check(QApplication::overrideCursor() == nullptr, "Failure left the wait cursor active");
+    check(!window.initializeFileImport(root + "/missing-plugin"), "Plugin replacement destroyed active session");
+    check(action->isEnabled(), "Rejected replacement disabled the existing session");
+    const auto second = window.importFile(triangle);
+    check(second.status == GAFileStatus::Success && second.artifact != first.artifact && list->count() == 2,
+          "Repeated import did not retain both artifacts");
+#ifdef GA_APP_SPATIAL_PREVIEW
+    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    check(viewport, "RHI viewport missing");
+    const auto stock = root + "/stock.off", cutter = root + "/cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(-1, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success, "Stock import failed");
+    auto* preview = window.findChild<QAction*>("actionChangeTarget");
+    auto* partition = window.findChild<QAction*>("actionSubdivideMesh");
+    auto* subtract = window.findChild<QAction*>("actionDoboolean");
+    auto* stop = window.findChild<QAction*>("actionReset");
+    check(preview && partition && subtract && stop, "Missing preview action");
+    preview->trigger();
+    check(window.spatialPreviewPending() && !window.previewSelectedMesh(), "Busy load accepted");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Solid preview failed");
+    if (nativeWindow)
+        checkVisibleSolid(*viewport);
+    bool openedDepthDialog = false;
+    QTimer::singleShot(0, &window, [&] {
+        if (auto* dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget()))
+        {
+            openedDepthDialog = true;
+            dialog->setIntValue(1);
+            dialog->accept();
+        }
+    });
+    partition->trigger();
+    finishPreview(window);
+    check(openedDepthDialog && window.displayedMeshCount() == 8, "Subdivision action failed");
+    check(window.importFile(cutter).status == GAFileStatus::Success, "Cutter import failed");
+    subtract->trigger();
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7, "Cut failed");
+    list->setCurrentRow(0);
+    preview->trigger();
+    finishPreview(window);
+    check(!window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7, "Invalid solid replaced preview");
+    list->setCurrentRow(2);
+    preview->trigger();
+    stop->trigger();
+    finishPreview(window);
+    check(window.displayedMeshCount() == 7, "Stop replaced the published frame");
+    check(window.artifactCount() == 4 && window.dataObjectCount() == 4, "Preview changed imported artifacts");
+    preview->trigger(); // Destroy the receiver with a pending wakeup.
+#else
+    check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
+#endif
+}
+} // namespace
+
+int main(int argc, char* argv[])
+{
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication application(argc, argv);
+    try
+    {
+        QTemporaryDir temporary;
+        check(temporary.isValid(), "Temporary directory");
+        {
+            geomart::GeometryArtistMain window;
+            check(!window.initializeFileImport(temporary.path() + "/missing-plugin"),
+                  "Nonexistent plugin unexpectedly loaded");
+            auto* action = window.findChild<QAction*>("actionopen_file");
+            check(action && !action->isEnabled(), "Missing plugin must disable Open");
+            check(!window.fileImportError().isEmpty(), "Missing plugin needs a diagnostic");
+            check(window.importFile("anything.obj").status == GAFileStatus::Unsupported, "Unavailable import status");
+            check(window.dataObjectCount() == 0 && window.artifactCount() == 0, "Unavailable import published data");
+        }
+        if (argc >= 2)
+        {
+            // Repeat construction/import/destruction to exercise plugin ownership order.
+            checkImport(QString::fromUtf8(argv[1]), temporary.path(), application.arguments().contains("--native-preview"));
+            checkImport(QString::fromUtf8(argv[1]), temporary.path(), application.arguments().contains("--native-preview"));
+        }
+        std::cout << "Application import integration tests passed\n";
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -1,47 +1,68 @@
 #pragma once
 
-#include <memory>
+#ifdef GA_APP_MESH_IMPORT
+#include "GAFileUseCases.h"
+#endif
 
-#include <QObject>
 #include <QMainWindow>
-#include <QActionGroup>
-
-#include "main_window/ui_geometry_artist_main.h"
+#include <memory>
 
 class QActionGroup;
 class Ui_Geometry_artist_mainwindow;
 
 namespace geomart
 {
-	class BooleanScene;
-	class BooleanViewer;
-	class GeometryArtistMain : public QMainWindow
-	{
-		Q_OBJECT
+class GeometryArtistMain : public QMainWindow
+{
+    Q_OBJECT
 
-	public:
-		explicit GeometryArtistMain(QWidget *parent = nullptr, Qt::WindowFlags flags = {});
-		virtual ~GeometryArtistMain() override;
+public:
+    explicit GeometryArtistMain(QWidget* parent = nullptr, Qt::WindowFlags flags = {});
+    ~GeometryArtistMain() override;
 
-		GeometryArtistMain(const GeometryArtistMain &) = delete;
-		GeometryArtistMain &operator=(const GeometryArtistMain &) = delete;
-		GeometryArtistMain(GeometryArtistMain &&) = delete;
-		GeometryArtistMain &operator=(GeometryArtistMain &&) = delete;
+    GeometryArtistMain(const GeometryArtistMain&) = delete;
+    GeometryArtistMain& operator=(const GeometryArtistMain&) = delete;
+    GeometryArtistMain(GeometryArtistMain&&) = delete;
+    GeometryArtistMain& operator=(GeometryArtistMain&&) = delete;
 
-	public Q_SLOTS:
+#ifdef GA_APP_MESH_IMPORT
+    // Configure before importing. Replacing the plugin after import is rejected.
+    [[nodiscard]] bool initializeFileImport(const QString& pluginPath);
+    [[nodiscard]] QString fileImportError() const;
+    [[nodiscard]] GAImportResult importFile(const QString& filePath);
+    [[nodiscard]] std::size_t artifactCount() const noexcept;
+    [[nodiscard]] std::size_t dataObjectCount() const noexcept;
 
-	private:
-		void treatGUI();
-		void treatMenu();
-		void treatAction();
+public Q_SLOTS:
+    void openFile();
+#endif
 
-	private:
-		// TODO
-		// std::unique_ptr<GeomScene> scene_manager_;
-		// std::unique_ptr<GeomViewer> viewer_manager_;
+#ifdef GA_APP_SPATIAL_PREVIEW
+public:
+    [[nodiscard]] bool previewSelectedMesh();
+    [[nodiscard]] bool subtractSelectedMesh();
+    [[nodiscard]] bool subdividePreview(unsigned depth = 1);
+    [[nodiscard]] bool spatialPreviewPending() const;
+    [[nodiscard]] QString spatialPreviewError() const;
+    [[nodiscard]] std::size_t displayedMeshCount() const;
 
-	private:
-		Ui_Geometry_artist_mainwindow *ui_ = nullptr;
-		QActionGroup *actgrpShading_ = nullptr;
-	};
-}
+protected:
+    void resizeEvent(QResizeEvent* event) override;
+#endif
+
+private:
+    void treatGUI();
+    void treatMenu();
+    void treatAction();
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+    bool submitSelectedSpatialMesh(bool replace);
+    void pumpSpatialPreview();
+    void refreshSpatialFrame();
+#endif
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+    Ui_Geometry_artist_mainwindow* ui_ = nullptr;
+    QActionGroup* actgrpShading_ = nullptr;
+};
+} // namespace geomart

@@ -94,6 +94,7 @@ int main(int argc, char* argv[])
 	app.setApplicationName("GeometryArtist");
 	app.setApplicationVersion("0.1.0");
 
+#ifndef GA_APP_SPATIAL_PREVIEW
 	QSurfaceFormat fmt;
 	fmt.setRenderableType(QSurfaceFormat::OpenGL);
 
@@ -122,6 +123,7 @@ int main(int argc, char* argv[])
 	constexpr int sampleCount = 4;  // 4x MSAA
 	fmt.setSamples(sampleCount);
 	QSurfaceFormat::setDefaultFormat(fmt);
+#endif
 
 	std::unique_ptr<geomart::GeometryArtistMain> ptrMainWindow = 
 		std::make_unique<geomart::GeometryArtistMain>();

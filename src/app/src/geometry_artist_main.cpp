@@ -1,41 +1,490 @@
 #include "geometry_artist_main.h"
+#include "main_window/ui_geometry_artist_main.h"
 
-geomart::GeometryArtistMain::GeometryArtistMain(QWidget *parent, Qt::WindowFlags flags)
-	: QMainWindow(parent, flags)
+#ifdef GA_APP_MESH_IMPORT
+#include "GAArtifactStore.h"
+#include "GADataStore.h"
+#include "GAFileCodec.h"
+#include "GAFileIOService.h"
+#include "GAFilePluginLoader.h"
+#include "GAMeshDataObject.h"
+
+#endif
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+#include "GACgalSpatialGeometryAdapter.h"
+#include "GAQtMeshFrameAdapter.h"
+#include "GAQtRhiMeshWidget.h"
+#include "GASpatialPreviewSession.h"
+#include <QInputDialog>
+#include <atomic>
+#include <cmath>
+#include <numeric>
+#endif
+
+#include <QActionGroup>
+#include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QKeySequence>
+#include <QLabel>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QStatusBar>
+#include <QStringList>
+#include <QVariant>
+
+#include <exception>
+
+#ifdef GA_APP_MESH_IMPORT
+namespace
 {
-	ui_ = new Ui_Geometry_artist_mainwindow();
-	ui_->setupUi(this);
+QString defaultFilePlugin()
+{
+#ifdef GA_FILE_PLUGIN_NAME
+    const QDir executable(QCoreApplication::applicationDirPath());
+    const QString name = QString::fromUtf8(GA_FILE_PLUGIN_NAME);
+    // Exact configured filename only, never scan arbitrary libraries. Search a
+    // packaged layout, then single-config and Xcode/VS multi-config build layouts.
+    const QStringList candidates{
+        executable.filePath("plugins/file/" + name),
+        executable.filePath("../plugins/file/" + name),
+        executable.filePath("../../plugins/file/" + executable.dirName() + "/" + name)};
+    for (const auto& candidate : candidates)
+    {
+        if (QFileInfo::exists(candidate))
+        {
+            return QDir::cleanPath(candidate);
+        }
+    }
+#endif
+    return {};
+}
 
-	treatGUI();
-	treatMenu();
-	treatAction();
+class ImportCursor
+{
+public:
+    ImportCursor()
+    {
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+    }
+    ~ImportCursor()
+    {
+        QApplication::restoreOverrideCursor();
+    }
+};
+} // namespace
+#endif
+
+class geomart::GeometryArtistMain::Impl
+{
+public:
+#ifdef GA_APP_MESH_IMPORT
+    // The file service releases borrowed codecs before their library unloads.
+    GAFilePluginLoader loader;
+    GADataStore data;
+    GAArtifactStore artifacts;
+    GAFileIOService files;
+    GAImportUseCase importer{files, data, artifacts};
+    QListWidget* importedMeshes = nullptr; // Qt owns the widget.
+    QString filter;
+    QString error;
+    bool ready = false;
+#endif
+#ifdef GA_APP_SPATIAL_PREVIEW
+    std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<GASpatialPreviewSession> preview;
+    ga::render::RhiMeshWidget* viewport = nullptr;
+#endif
+};
+
+geomart::GeometryArtistMain::GeometryArtistMain(QWidget* parent, Qt::WindowFlags flags)
+    : QMainWindow(parent, flags)
+    , impl_(std::make_unique<Impl>())
+{
+    ui_ = new Ui_Geometry_artist_mainwindow();
+#ifdef GA_APP_SPATIAL_PREVIEW
+    // Install the RHI child before the native menu bar can create the window surface.
+    impl_->viewport = new ga::render::RhiMeshWidget(this);
+#endif
+    ui_->setupUi(this);
+    treatGUI();
+    treatMenu();
+    treatAction();
+#ifdef GA_APP_MESH_IMPORT
+    (void)initializeFileImport(defaultFilePlugin());
+#endif
 }
 
 geomart::GeometryArtistMain::~GeometryArtistMain()
 {
-	delete ui_;
-	ui_ = nullptr;
+#ifdef GA_APP_SPATIAL_PREVIEW
+    impl_->closing->store(true);
+    impl_->preview.reset(); // Join workers while the queued-event receiver is still alive.
+#endif
+#ifdef GA_APP_MESH_IMPORT
+    impl_->files.shutdown();
+#endif
+    impl_.reset();
+    delete ui_;
 }
 
 void geomart::GeometryArtistMain::treatGUI()
 {
-	// TODO
-	/*scene_manager_ = std::make_unique<GeomScene>();
-	viewer_manager_ = std::make_unique<GeomViewer>(this);
-	viewer_manager_->setScene(scene_manager_.get());
-	ui_->verticalLayout->addWidget(viewer_manager_.get());*/
+#ifdef GA_APP_MESH_IMPORT
+#ifdef GA_APP_SPATIAL_PREVIEW
+    auto* note = new QLabel(tr("Open meshes, select a closed solid, then choose File → Preview selected solid."), this);
+#else
+    auto* note =
+        new QLabel(tr("Imported meshes are stored in the workbench. Spatial preview is disabled in this build."), this);
+#endif
+    note->setWordWrap(true);
+    ui_->verticalLayout->addWidget(note);
+    impl_->importedMeshes = new QListWidget(this);
+    impl_->importedMeshes->setObjectName("importedMeshList");
+    ui_->verticalLayout->addWidget(impl_->importedMeshes);
+#endif
+#ifdef GA_APP_SPATIAL_PREVIEW
+    constexpr int ImportListMaximumHeight = 140;
+    constexpr int ViewportMinimumHeight = 280;
+    impl_->importedMeshes->setMaximumHeight(ImportListMaximumHeight);
+    impl_->viewport->setObjectName("spatialPreviewViewport");
+    impl_->viewport->setMinimumHeight(ViewportMinimumHeight);
+    ga::render::MeshBatchPolicy batching;
+    batching.enabled = true;
+    impl_->viewport->setBatchPolicy(batching);
+    ui_->verticalLayout->addWidget(impl_->viewport, 1);
+    const auto closing = impl_->closing, posted = impl_->posted;
+    // Workers only post events; flags and receiver outlive join, with no worker reads of GUI/Impl state.
+    auto wakeup = [this, closing, posted]
+    {
+        if (closing->load() || posted->exchange(true))
+            return;
+        QMetaObject::invokeMethod(
+            this,
+            [this, closing, posted]
+            {
+                posted->store(false);
+                if (!closing->load())
+                    pumpSpatialPreview();
+            },
+            Qt::QueuedConnection);
+    };
+    impl_->preview = std::make_unique<GASpatialPreviewSession>(
+        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, std::move(wakeup));
+#endif
 }
 
 void geomart::GeometryArtistMain::treatMenu()
 {
-	// TODO
+#ifdef GA_APP_MESH_IMPORT
+    ui_->actionopen_file->setText(tr("&Open Mesh..."));
+    ui_->actionopen_file->setShortcut(QKeySequence::Open);
+    connect(ui_->actionopen_file, &QAction::triggered, this, &GeometryArtistMain::openFile);
+#else
+    ui_->actionopen_file->setEnabled(false);
+#endif
 }
 
 void geomart::GeometryArtistMain::treatAction()
 {
-	actgrpShading_ = new QActionGroup(this);
-	actgrpShading_->addAction(ui_->actionFlatShading);
-	actgrpShading_->addAction(ui_->actionGouraudShading);
-	ui_->actionFlatShading->setChecked(true);
-	ui_->actionGouraudShading->setChecked(true);
+    actgrpShading_ = new QActionGroup(this);
+    actgrpShading_->addAction(ui_->actionFlatShading);
+    actgrpShading_->addAction(ui_->actionGouraudShading);
+#ifdef GA_APP_SPATIAL_PREVIEW
+    ui_->actionFlatShading->setChecked(true);
+    ui_->actionGouraudShading->setEnabled(false); // Only flat normals are supplied by the solid display bridge.
+    ui_->actionChangeTarget->setText(tr("Preview selected solid"));
+    ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
+    ui_->actionReset->setText(tr("Stop current operation"));
+    ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    connect(ui_->actionChangeTarget, &QAction::triggered, this, [this] { (void)previewSelectedMesh(); });
+    connect(ui_->actionReset, &QAction::triggered, this, [this] { impl_->preview->cancel(); });
+    connect(ui_->actionDoboolean, &QAction::triggered, this,
+            [this]
+            {
+                (void)subtractSelectedMesh();
+            });
+    connect(ui_->actionSubdivideMesh, &QAction::triggered, this,
+            [this]
+            {
+                bool ok = false;
+                const int depth =
+                    QInputDialog::getInt(this, tr("Prepartition"), tr("Depth from the original root"), 1, 1,
+                                         static_cast<int>(GASpatialSessionPolicy{}.subdivision.maxDepth), 1, &ok);
+                if (ok)
+                    (void)subdividePreview(static_cast<unsigned>(depth));
+            });
+    for (auto* action : {ui_->actionWireFrame, ui_->actionShowNormals, ui_->actionShowNormalMap})
+        connect(action, &QAction::toggled, this,
+                [this]
+                {
+                    refreshSpatialFrame();
+                });
+#else
+    ui_->actionGouraudShading->setChecked(true);
+    ui_->actionChangeTarget->setEnabled(false);
+    ui_->actionReset->setEnabled(false);
+    ui_->actionDoboolean->setEnabled(false);
+    ui_->actionSubdivideMesh->setEnabled(false);
+#endif
 }
+
+#ifdef GA_APP_MESH_IMPORT
+bool geomart::GeometryArtistMain::initializeFileImport(const QString& pluginPath)
+{
+    if (impl_->data.size() != 0 || impl_->artifacts.size() != 0)
+    {
+        impl_->error = tr("Cannot replace the file plugin while imported data is present.");
+        return false;
+    }
+    impl_->ready = false;
+    ui_->actionopen_file->setEnabled(false);
+    impl_->files.shutdown();
+    impl_->loader.unload();
+    impl_->filter.clear();
+    impl_->error.clear();
+
+    const auto fail = [this](const QString& message)
+    {
+        impl_->error = message;
+        impl_->files.shutdown();
+        impl_->loader.unload();
+        ui_->actionopen_file->setToolTip(message);
+        statusBar()->showMessage(message);
+        return false;
+    };
+    if (pluginPath.isEmpty())
+    {
+        return fail(tr("Mesh import is unavailable: build the CGAL file plugin and keep it in plugins/file."));
+    }
+    try
+    {
+        if (!impl_->loader.load(pluginPath.toUtf8().toStdString()))
+        {
+            return fail(tr("Cannot load the mesh file plugin: %1")
+                            .arg(QString::fromStdString(impl_->loader.errorString())));
+        }
+        if (!impl_->files.init())
+        {
+            return fail(tr("Cannot initialize the file service."));
+        }
+        QStringList patterns;
+        for (std::size_t i = 0; i < impl_->loader.codecCount(); ++i)
+        {
+            auto* codec = impl_->loader.codec(i);
+            const auto& descriptor = codec->descriptor();
+            const auto capabilities = static_cast<std::uint32_t>(descriptor.capabilities);
+            const auto required = static_cast<std::uint32_t>(GAFileCapability::Read | GAFileCapability::Mesh);
+            if ((capabilities & required) != required)
+            {
+                continue;
+            }
+            if (!impl_->files.registerCodec(codec))
+            {
+                return fail(tr("Could not register a mesh file codec."));
+            }
+            for (std::size_t j = 0; j < descriptor.extensionCount; ++j)
+            {
+                patterns.push_back("*." + QString::fromUtf8(descriptor.extensions[j]));
+            }
+        }
+        patterns.removeDuplicates();
+        if (patterns.isEmpty())
+        {
+            return fail(tr("The plugin provides no readable mesh formats."));
+        }
+        impl_->filter = tr("Mesh files (%1)").arg(patterns.join(' '));
+        impl_->ready = true;
+        ui_->actionopen_file->setEnabled(true);
+        ui_->actionopen_file->setToolTip(tr("Import mesh geometry into the workbench"));
+        statusBar()->showMessage(tr("Ready to import a mesh. Geometry only; source attributes may be discarded."));
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        return fail(tr("File plugin initialization failed: %1").arg(QString::fromUtf8(error.what())));
+    }
+}
+
+QString geomart::GeometryArtistMain::fileImportError() const
+{
+    return impl_->error;
+}
+
+GAImportResult geomart::GeometryArtistMain::importFile(const QString& filePath)
+{
+    // Empty selection means cancellation, not a failed file operation.
+    if (filePath.isEmpty())
+    {
+        return {GAFileStatus::Cancelled, GAInvalidArtifactId, "Import cancelled"};
+    }
+    if (!impl_->ready)
+    {
+        return {GAFileStatus::Unsupported, GAInvalidArtifactId, impl_->error.toStdString()};
+    }
+    ImportCursor cursor;
+    const QByteArray path = filePath.toUtf8();
+    auto result = impl_->importer.execute(path.constData());
+    if (result.status != GAFileStatus::Success)
+    {
+        statusBar()->showMessage(tr("Import failed: %1").arg(QString::fromStdString(result.message)));
+        return result;
+    }
+    const auto handle = impl_->artifacts.dataHandle(result.artifact);
+    const auto mesh = std::dynamic_pointer_cast<const GAMeshDataObject>(impl_->data.access(handle));
+    if (!mesh)
+    {
+        (void)impl_->artifacts.remove(result.artifact);
+        (void)impl_->data.release(handle);
+        return {GAFileStatus::Unsupported, GAInvalidArtifactId, "The imported object is not a triangle mesh"};
+    }
+    const QString summary = tr("%1 — %2 vertices, %3 triangles")
+                                .arg(QFileInfo(filePath).fileName())
+                                .arg(static_cast<qulonglong>(mesh->vertexCount()))
+                                .arg(static_cast<qulonglong>(mesh->indexCount() / 3));
+    auto* item = new QListWidgetItem(summary, impl_->importedMeshes);
+    item->setData(Qt::UserRole, QVariant::fromValue(static_cast<qulonglong>(result.artifact)));
+    item->setToolTip(filePath);
+    impl_->importedMeshes->setCurrentItem(item);
+    statusBar()->showMessage(tr("Imported %1.").arg(summary));
+    return result;
+}
+
+void geomart::GeometryArtistMain::openFile()
+{
+    if (!impl_->ready)
+    {
+        return;
+    }
+    const QString path = QFileDialog::getOpenFileName(this, tr("Open Mesh"), {}, impl_->filter);
+    if (path.isEmpty())
+    {
+        return;
+    }
+    const auto result = importFile(path);
+    if (result.status != GAFileStatus::Success)
+    {
+        QMessageBox::warning(this, tr("Mesh import failed"), QString::fromStdString(result.message));
+    }
+}
+
+std::size_t geomart::GeometryArtistMain::artifactCount() const noexcept
+{
+    return impl_->artifacts.size();
+}
+
+std::size_t geomart::GeometryArtistMain::dataObjectCount() const noexcept
+{
+    return impl_->data.size();
+}
+#endif
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+bool geomart::GeometryArtistMain::previewSelectedMesh()
+{
+    return submitSelectedSpatialMesh(true);
+}
+bool geomart::GeometryArtistMain::subtractSelectedMesh()
+{
+    return submitSelectedSpatialMesh(false);
+}
+bool geomart::GeometryArtistMain::submitSelectedSpatialMesh(bool replace)
+{
+    if (spatialPreviewPending())
+        return false;
+    auto* item = impl_->importedMeshes->currentItem();
+    if (!item)
+    {
+        statusBar()->showMessage(tr("Select an imported mesh first."));
+        return false;
+    }
+    const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
+    const auto data = impl_->data.access(impl_->artifacts.dataHandle(artifact));
+    const bool accepted = replace ? impl_->preview->load(data) : impl_->preview->subtract(data);
+    statusBar()->showMessage(accepted ? tr("Preparing solid in the background...")
+                                      : tr("Preview is busy or no scene is loaded."));
+    return accepted;
+}
+bool geomart::GeometryArtistMain::subdividePreview(unsigned depth)
+{
+    if (spatialPreviewPending())
+        return false;
+    const bool accepted = impl_->preview->subdivide(depth);
+    statusBar()->showMessage(accepted
+                                 ? tr("Preparing spatial partitions...")
+                                 : tr("Cannot subdivide: preview is busy, empty, or the depth exceeds its policy."));
+    return accepted;
+}
+void geomart::GeometryArtistMain::pumpSpatialPreview()
+{
+    try
+    {
+        if (impl_->preview->poll())
+            refreshSpatialFrame();
+        if (!spatialPreviewPending())
+        {
+            const auto error = spatialPreviewError();
+            statusBar()->showMessage(error.isEmpty() ? tr("Preview ready.") : error);
+        }
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+    }
+}
+
+void geomart::GeometryArtistMain::refreshSpatialFrame()
+{
+    if (!impl_ || !impl_->preview || !impl_->viewport)
+        return;
+    auto frame = impl_->preview->frame();
+    if (const auto bounds = impl_->preview->bounds())
+    {
+        const auto& lo = bounds->min;
+        const auto& hi = bounds->max;
+        const QVector3D center(std::midpoint(lo[0], hi[0]), std::midpoint(lo[1], hi[1]), std::midpoint(lo[2], hi[2]));
+        constexpr double FitMargin = 1.1;
+        const float radius = FitMargin * std::hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]) / 2;
+        const float aspect = float(std::max(1, impl_->viewport->width())) / std::max(1, impl_->viewport->height());
+        if (radius > 0 && std::isfinite(radius))
+        {
+            const float x = radius * std::max(1.0f, aspect), y = radius / std::min(1.0f, aspect);
+            QMatrix4x4 projection, view;
+            projection.ortho(-x, x, -y, y, -radius, radius);
+            view.lookAt({}, {-1, -1, -1}, {0, 0, 1});
+            view.translate(-center);
+            frame.viewProjection = ga::render::qt::fromQt(projection * view);
+        }
+    }
+    for (auto& draw : frame.meshes)
+    {
+        draw.wireframe = ui_->actionWireFrame->isChecked();
+        draw.showNormals = ui_->actionShowNormals->isChecked();
+        draw.normalColors = ui_->actionShowNormalMap->isChecked();
+    }
+    impl_->viewport->setFrame(std::move(frame));
+}
+
+void geomart::GeometryArtistMain::resizeEvent(QResizeEvent* event)
+{
+    QMainWindow::resizeEvent(event);
+    refreshSpatialFrame();
+}
+bool geomart::GeometryArtistMain::spatialPreviewPending() const
+{
+    return impl_->preview->pending();
+}
+std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
+{
+    return impl_->preview->frame().meshes.size();
+}
+QString geomart::GeometryArtistMain::spatialPreviewError() const
+{
+    const auto error = impl_->preview->error();
+    return error.empty() ? impl_->viewport->renderingError() : QString::fromStdString(error);
+}
+#endif

@@ -13,6 +13,7 @@ option(GA_BUILD_APP "Build the existing Qt application" ON)
 option(GA_BUILD_FILE_IO "Build file services and codec plugins" ON)
 option(GA_BUILD_WORKBENCH "Build workbench services" ON)
 option(GA_BUILD_CORE_EXTENSIONS "Build coordinate frames, spatial indexing and spatial Boolean sessions" ON)
+option(GA_BUILD_QT_RHI_RENDERER "Enable the Qt RHI viewport for solid preview" ON)
 option(GA_BUILD_CGAL_GEOMETRY "Build the exact CGAL geometry adapter" OFF)
 
 # File IO requires Qt Core for dynamic loading and transactional file output.
@@ -121,6 +122,10 @@ endif()
 
 if(GA_BUILD_APP)
     add_subdirectory(src/scene_core/ga_scene)
+    if(GA_BUILD_QT_RHI_RENDERER AND GA_BUILD_CORE_EXTENSIONS AND GA_BUILD_CGAL_GEOMETRY
+       AND GA_BUILD_FILE_IO AND GA_BUILD_WORKBENCH)
+        add_subdirectory(src/adapters/render/qt_rhi)
+    endif()
     add_subdirectory(src/app)
 endif()
 

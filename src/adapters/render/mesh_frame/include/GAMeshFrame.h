@@ -11,7 +11,10 @@
 
 namespace ga::render
 {
+inline constexpr int kVertexComponents = 6;
 inline constexpr int kTriangleVertices = 3;
+
+inline constexpr float kNormalLength = 0.05f;
 
 // Column-major storage, multiplying column vectors; viewProjection uses
 // OpenGL's [-1,1] depth convention. Backend clip correction stays out of host code.
@@ -34,6 +37,21 @@ struct MeshVertex
     float normal[3];
 };
 
+// Version 1 shader contract, matching GLSL std140 at binding 0.
+// This is our module's layout, not a Qt shading language; custom shaders must match it.
+struct alignas(16) MeshShaderUniforms
+{
+    Matrix4f mvp;
+    Matrix4f normalTransform;
+    Color4f color;
+    std::array<float, 4> options{}; // x: normal colors; y/z/w reserved, zero.
+};
+static_assert(sizeof(MeshVertex) == kVertexComponents * sizeof(float));
+static_assert(offsetof(MeshShaderUniforms, normalTransform) == 64);
+static_assert(offsetof(MeshShaderUniforms, color) == 128);
+static_assert(offsetof(MeshShaderUniforms, options) == 144);
+static_assert(sizeof(MeshShaderUniforms) == 160);
+
 // Immutable display snapshots never own or modify the host's exact geometry.
 struct MeshGeometry
 {
@@ -50,6 +68,28 @@ struct MeshDraw
     bool showNormals = false;
     bool normalColors = false;
     std::uint64_t batchGroup = 0;
+};
+
+// Host-overridable bounded pages; batching is opt-in and requires explicit groups.
+struct MeshBatchPolicy
+{
+    bool enabled = false;
+    std::size_t maximumPageMembers = 32;
+    std::size_t maximumPageVertices = 4096;
+};
+struct MeshRenderStatistics
+{
+    std::uint64_t frameNumber = 0;
+    std::uint64_t drawCalls = 0, batchPages = 0, bufferCreates = 0, bindingCreates = 0;
+    std::uint64_t vertexBytes = 0, indexBytes = 0;
+    double preparationMs = 0, commandMs = 0, renderCpuMs = 0;
+};
+
+// Cumulative geometry uploads; redraws/color/camera updates do not count.
+struct MeshUploadStatistics
+{
+    std::uint64_t geometryUpdates = 0;
+    std::uint64_t vertexBytes = 0;
 };
 
 struct MeshFrame

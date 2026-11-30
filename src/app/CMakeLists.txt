@@ -2,22 +2,9 @@ cmake_minimum_required(VERSION 3.20)
 
 project(GeometryArtist_Main)
 
-file(GLOB_RECURSE APP_SOURCES 
-    "src/*.cpp"
-    "src/*.cxx"
-)
-
-file(GLOB_RECURSE APP_HEADERS
-    "include/*.h"
-    "include/*.hpp"
-)
-
-file(GLOB_RECURSE APP_UI_FILES 
-    "${CMAKE_CURRENT_SOURCE_DIR}/ui/*.ui"
-)
+include(${CMAKE_CURRENT_SOURCE_DIR}/source.cmake)
 
 add_executable(${PROJECT_NAME}
-    main.cpp
     ${APP_SOURCES}
     ${APP_HEADERS}
     ${APP_UI_FILES}
@@ -60,8 +47,10 @@ target_compile_definitions(${PROJECT_NAME}
 
 if(CMAKE_GENERATOR MATCHES "Visual Studio")
 
-    source_group("Source Files" FILES main.cpp)
-    source_group("Source Files\\src" FILES ${APP_SOURCES})
+    source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}"
+        PREFIX "Source Files"
+        FILES ${APP_SOURCES}
+    )
     source_group("Header Files" FILES ${APP_HEADERS})
     source_group("Form Files" FILES ${APP_UI_FILES})
 
@@ -70,4 +59,37 @@ if(CMAKE_GENERATOR MATCHES "Visual Studio")
     source_group("Generated Files\\ui" REGULAR_EXPRESSION ".*[\\/]+ui_.*\\.(h|hpp)$")
     source_group("Generated Files\\qrc" REGULAR_EXPRESSION ".*[\\/]+qrc_.*\\.(cpp|cxx)$")
 
+endif()
+
+if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
+    if(BUILD_TESTING)
+        add_executable(gaAppImportTests ${APP_IMPORT_TEST_SOURCES} ${APP_WINDOW_SOURCES} ${APP_HEADERS} ${APP_UI_FILES})
+        target_include_directories(gaAppImportTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        target_link_libraries(gaAppImportTests PRIVATE Qt6::Widgets)
+        set_target_properties(gaAppImportTests PROPERTIES AUTOUIC_SEARCH_PATHS "${CMAKE_CURRENT_SOURCE_DIR}/ui")
+        if(TARGET gaFileMeshCodecs)
+            add_test(NAME ga.app.import COMMAND gaAppImportTests $<TARGET_FILE:gaFileMeshCodecs>)
+        else()
+            add_test(NAME ga.app.import COMMAND gaAppImportTests)
+        endif()
+        set_tests_properties(ga.app.import PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 30)
+    endif()
+    foreach(appTarget IN ITEMS GeometryArtist_Main gaAppImportTests)
+        if(TARGET ${appTarget})
+            if(MSVC)
+                target_compile_options(${appTarget} PRIVATE /utf-8)
+            endif()
+            target_compile_definitions(${appTarget} PRIVATE GA_APP_MESH_IMPORT)
+            target_link_libraries(${appTarget} PRIVATE GeometryArtist::WorkbenchRuntime GeometryArtist::FileIO)
+            if(TARGET gaFileMeshCodecs)
+                add_dependencies(${appTarget} gaFileMeshCodecs)
+                target_compile_definitions(${appTarget} PRIVATE GA_FILE_PLUGIN_NAME="$<TARGET_FILE_NAME:gaFileMeshCodecs>")
+            endif()
+            if(TARGET gaQtRhiMeshRender)
+                target_compile_definitions(${appTarget} PRIVATE GA_APP_SPATIAL_PREVIEW)
+                target_link_libraries(${appTarget} PRIVATE GeometryArtist::WorkbenchSpatialDisplay
+                    GeometryArtist::CgalSpatialGeometry GeometryArtist::QtRhiMeshRender)
+            endif()
+        endif()
+    endforeach()
 endif()
