@@ -84,6 +84,18 @@ const char* status(GASpatialPreviewPoseStatus value)
         throw std::invalid_argument("Pose report requires a terminal state");
     }
 }
+const char* mode(GASpatialPoseSequenceMode value)
+{
+    switch (value)
+    {
+    case GASpatialPoseSequenceMode::SampledMotion:
+        return "sampled_motion";
+    case GASpatialPoseSequenceMode::IndependentPlacements:
+        return "independent_placements";
+    default:
+        return "invalid";
+    }
+}
 void number(std::ostream& out, std::optional<double> value)
 {
     if (value && std::isfinite(*value))
@@ -157,12 +169,17 @@ std::string gaPoseReportJson(const GASpatialPreviewPoseState& s)
     out << ",\n  \"sampling\": ";
     if (s.sampling)
     {
-        out << "{\"translation_step\": ";
-        number(out, s.sampling->sampling.maximumTranslationStep);
+        const bool independent = s.sampling->mode != GASpatialPoseSequenceMode::SampledMotion;
+        out << "{\"mode\": " << quoted(mode(s.sampling->mode)) << ", \"translation_step\": ";
+        number(out, independent ? std::nullopt : std::optional(s.sampling->sampling.maximumTranslationStep));
         out << ", \"rotation_step_radians\": ";
-        number(out, s.sampling->sampling.maximumRotationStepRadians);
-        out << ", \"maximum_segments\": " << s.sampling->sampling.maximumSegments
-            << ", \"maximum_samples\": " << s.sampling->maximumSamples << '}';
+        number(out, independent ? std::nullopt : std::optional(s.sampling->sampling.maximumRotationStepRadians));
+        out << ", \"maximum_segments\": ";
+        if (independent)
+            out << "null";
+        else
+            out << s.sampling->sampling.maximumSegments;
+        out << ", \"maximum_samples\": " << s.sampling->maximumSamples << '}';
     }
     else
         out << "null";

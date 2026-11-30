@@ -4,11 +4,18 @@
 
 #include <span>
 
+enum class GASpatialPoseSequenceMode
+{
+    SampledMotion,
+    IndependentPlacements
+};
+
 struct GASpatialPoseSequencePolicy
 {
     static constexpr std::size_t DefaultMaximumSamples = 65'536;
     ga::coordinates::PoseSamplingPolicy sampling;
     std::size_t maximumSamples = DefaultMaximumSamples;
+    GASpatialPoseSequenceMode mode = GASpatialPoseSequenceMode::SampledMotion;
 };
 // Immutable replayable samples. Place the original source each time, never cumulatively transform it.
 // Poses map source-local coordinates to parentToScene.from, then follow the captured edges into the scene.

@@ -9,6 +9,14 @@ using namespace ga::coordinates;
 namespace
 {
 constexpr std::size_t MaximumSequenceSamples = 1'000'000;
+RigidPose validated(RigidPose pose)
+{
+    const auto& t = pose.translation;
+    if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z))
+        throw std::invalid_argument("Non-finite pose translation");
+    pose.rotation = normalized(pose.rotation);
+    return pose;
+}
 }
 
 GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId sourceFrame,
@@ -22,12 +30,17 @@ GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId s
         waypoints.size() > policy.maximumSamples)
         throw std::invalid_argument("Invalid pose sequence or sample budget");
     for (const auto& edge : parentToScene_.steps)
+        (void)validated(edge.localToParent);
+    if (policy.mode == GASpatialPoseSequenceMode::IndependentPlacements)
     {
-        const auto& t = edge.localToParent.translation;
-        if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z))
-            throw std::invalid_argument("Non-finite parent translation");
-        (void)normalized(edge.localToParent.rotation);
+        // Each entry places the original operand. Preserve order and repeated placements.
+        samples_.reserve(waypoints.size());
+        for (const auto& pose : waypoints)
+            samples_.push_back(validated(pose));
+        return;
     }
+    if (policy.mode != GASpatialPoseSequenceMode::SampledMotion)
+        throw std::invalid_argument("Unsupported pose sequence mode");
     samples_ = samplePoseMotion(waypoints.front(), waypoints.front(), policy.sampling);
     for (std::size_t i = 1; i < waypoints.size(); ++i)
     {

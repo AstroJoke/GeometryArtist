@@ -168,6 +168,41 @@ void construction()
     }
     require(rejected, "Invalid endpoint accepted");
 }
+void independentPlacements()
+{
+    auto source = std::make_shared<Shape>();
+    GASpatialPoseSequencePolicy policy;
+    policy.mode = GASpatialPoseSequenceMode::IndependentPlacements;
+    policy.maximumSamples = 3;
+    policy.sampling.maximumSegments = 0; // Not applicable in this mode.
+    RigidPose points[] = {{{1000, 0, 0}, {}}, {{-1000, 0, 0}, {0, 0, 0, 2}}, {{-1000, 0, 0}, {0, 0, 0, 2}}};
+    const GASpatialPoseSequence plan(source, {}, {}, points, policy);
+    require(plan.size() == 3 && plan.pose(1).translation.x == -1000 && plan.pose(2).rotation.w == 1,
+            "Independent placements interpolated, deduplicated or not normalized");
+    points[1].translation.x = std::numeric_limits<double>::infinity();
+    bool rejected = false;
+    try
+    {
+        GASpatialPoseSequence invalid(source, {}, {}, points, policy);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Non-finite independent placement accepted");
+    points[1].translation.x = 0;
+    points[2].rotation = {0, 0, 0, 0};
+    rejected = false;
+    try
+    {
+        GASpatialPoseSequence invalid(source, {}, {}, points, policy);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Invalid later placement quaternion accepted");
+}
 void budgetsAndPreparationFailure()
 {
     auto control = std::make_shared<Control>();
@@ -349,6 +384,7 @@ int main()
     try
     {
         construction();
+        independentPlacements();
         orderedReplayAndFailure();
         budgetsAndPreparationFailure();
         cancellation();
