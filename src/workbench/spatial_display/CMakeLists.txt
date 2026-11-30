@@ -3,7 +3,7 @@ add_library(gaWorkbenchSpatialDisplay STATIC ${GA_SPATIAL_DISPLAY_HEADERS} ${GA_
 add_library(GeometryArtist::WorkbenchSpatialDisplay ALIAS gaWorkbenchSpatialDisplay)
 target_include_directories(gaWorkbenchSpatialDisplay PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(gaWorkbenchSpatialDisplay PUBLIC GeometryArtist::SpatialBooleanSessionCore GeometryArtist::MeshRenderContracts
-    PRIVATE GeometryArtist::DataCore)
+    PRIVATE GeometryArtist::DataCore GeometryArtist::OperationSessionCore)
 set_target_properties(gaWorkbenchSpatialDisplay PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 if(MSVC)
@@ -19,4 +19,14 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ga.workbench.spatial_display COMMAND gaSpatialDisplayBridgeTests)
     set_tests_properties(ga.workbench.spatial_display PROPERTIES TIMEOUT 30)
+
+    add_executable(gaSpatialDisplaySchedulerTests ${GA_SPATIAL_DISPLAY_SCHEDULER_TEST_SOURCES})
+    target_link_libraries(gaSpatialDisplaySchedulerTests PRIVATE GeometryArtist::WorkbenchSpatialDisplay)
+    set_target_properties(gaSpatialDisplaySchedulerTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    if(MSVC)
+        target_compile_options(gaSpatialDisplaySchedulerTests PRIVATE /utf-8)
+    endif()
+    add_test(NAME ga.workbench.spatial_display_scheduler COMMAND gaSpatialDisplaySchedulerTests)
+    set_tests_properties(ga.workbench.spatial_display_scheduler PROPERTIES TIMEOUT 30)
 endif()
