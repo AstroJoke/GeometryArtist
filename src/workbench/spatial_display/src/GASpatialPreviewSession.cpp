@@ -1,6 +1,7 @@
 #include "GASpatialPreviewSession.h"
 
 #include "GASpatialDisplayScheduler.h"
+#include "GASpatialPoseReportWriter.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -121,6 +122,8 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     if (!data || pending() || (!replace && impl_->scene->scene().ids().empty()))
         return false;
     const bool poseRequest = motion.has_value();
+    const auto waypointCount = motion ? motion->waypoints.size() : 0;
+    const auto sampling = motion ? std::optional(motion->policy) : std::nullopt;
     auto job = std::make_shared<ImportJob>();
     job->replace = replace;
     ga::session::Operation operation;
@@ -167,6 +170,9 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     if (poseRequest)
     {
         impl_->poseState = {};
+        impl_->poseState.accepted = ga::session::StepClock::now();
+        impl_->poseState.sampling = sampling;
+        impl_->poseState.waypoints = waypointCount;
         impl_->poseState.status = GASpatialPreviewPoseStatus::Preparing;
     }
     return true;
@@ -246,6 +252,7 @@ bool GASpatialPreviewSession::poll()
                         [this](const GASpatialPoseProgress& progress)
                         {
                             impl_->poseState.latest = progress;
+                            gaAccumulatePoseTimings(impl_->poseState.timings, progress.step);
                             if (progress.step.status == GASpatialStepStatus::Published)
                                 ++impl_->poseState.published;
                         }))
@@ -294,7 +301,17 @@ bool GASpatialPreviewSession::poll()
     const bool changed = impl_->display->poll() || replaced;
     if (changed)
         impl_->publishedBounds = sceneBounds(impl_->scene->scene());
+    settlePoseReport();
     return changed;
+}
+void GASpatialPreviewSession::settlePoseReport()
+{
+    auto& state = impl_->poseState;
+    if (gaPoseReportTerminal(state.status) && !state.settled && !pending())
+    {
+        state.settled = ga::session::StepClock::now();
+        state.displayError = impl_->display->error();
+    }
 }
 void GASpatialPreviewSession::wait()
 {
@@ -315,6 +332,7 @@ void GASpatialPreviewSession::cancel()
     impl_->scene->cancel();
     if (impl_->replacementDisplay)
         impl_->replacementDisplay->clear();
+    settlePoseReport();
     impl_->notify();
 }
 bool GASpatialPreviewSession::pending() const

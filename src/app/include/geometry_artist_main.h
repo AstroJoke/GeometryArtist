@@ -48,6 +48,7 @@ public Q_SLOTS:
 public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
+    [[nodiscard]] bool exportPoseReport(const QString& path);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);
     [[nodiscard]] std::size_t publishedPoseCount() const;
     [[nodiscard]] bool previewSelectedMesh();

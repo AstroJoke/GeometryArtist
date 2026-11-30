@@ -18,6 +18,8 @@
 #include "GAQtPoseCutDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
+#include "GASpatialPoseReportWriter.h"
+#include <QSaveFile>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -222,6 +224,31 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    auto* exportReport = ui_->actionExportReport;
+    exportReport->setText(tr("Export last pose report..."));
+    exportReport->setObjectName("actionExportPoseReport");
+    connect(exportReport, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending() || !gaPoseReportTerminal(impl_->preview->poseState().status))
+                {
+                    statusBar()->showMessage(tr("Finish or stop a pose run before exporting its report."));
+                    return;
+                }
+                QFileDialog dialog(this, tr("Export pose report"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilters({tr("JSON report (*.json)"), tr("Markdown report (*.md)")});
+                dialog.setDefaultSuffix("json");
+                dialog.selectFile("pose-report");
+                connect(&dialog, &QFileDialog::filterSelected, &dialog,
+                        [&dialog](const QString& filter)
+                        {
+                            dialog.setDefaultSuffix(filter.contains("*.md") ? "md" : "json");
+                        });
+                // Qt resolves the suffix before overwrite confirmation.
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportPoseReport(dialog.selectedFiles().front());
+            });
     auto* poseCut = new QAction(tr("Run sampled pose cut..."), this);
     poseCut->setObjectName("actionRunPoseCut");
     ui_->menuEdit->addAction(poseCut);
@@ -542,6 +569,40 @@ bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& se
         return false;
     }
 }
+bool geomart::GeometryArtistMain::exportPoseReport(const QString& path)
+{
+    if (path.isEmpty())
+        return false;
+    if (spatialPreviewPending() || !gaPoseReportTerminal(impl_->preview->poseState().status))
+    {
+        statusBar()->showMessage(tr("Finish or stop a pose run before exporting its report."));
+        return false;
+    }
+    try
+    {
+        const auto suffix = QFileInfo(path).suffix().toLower();
+        if (suffix != "json" && suffix != "md")
+            throw std::invalid_argument("Report extension must be .json or .md");
+        const auto state = impl_->preview->poseState();
+        const auto text = suffix == "md" ? gaPoseReportMarkdown(state) : gaPoseReportJson(state);
+        const auto bytes = QByteArray::fromStdString(text);
+        // Atomic single-file replacement, using Qt Unicode paths; no kernel filesystem dependency.
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        {
+            statusBar()->showMessage(tr("Report save failed: %1").arg(file.errorString()));
+            return false;
+        }
+        statusBar()->showMessage(tr("Saved pose report: %1").arg(path));
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
 std::size_t geomart::GeometryArtistMain::publishedPoseCount() const
 {
     return impl_->preview->poseState().published;

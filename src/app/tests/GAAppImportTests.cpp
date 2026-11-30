@@ -5,6 +5,10 @@
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLineEdit>
 #include <QProgressBar>
 #include <QStatusBar>
 #include <QImage>
@@ -253,6 +257,19 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(!window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7, "Invalid solid replaced preview");
     check(window.spatialCameraMatrix() == userView, "Failed replacement reset the camera");
     list->setCurrentRow(3);
+    QTemporaryDir reports;
+    check(reports.isValid(), "Cannot create report directory");
+    const auto reportBase = reports.filePath(QString::fromUtf8("运行报告"));
+    const auto reportPath = reportBase + ".json";
+    const auto readReport = [](const QString& path)
+    {
+        QFile file(path);
+        check(file.open(QIODevice::ReadOnly), "Cannot read saved report");
+        return file.readAll();
+    };
+    auto* exportReport = window.findChild<QAction*>("actionExportPoseReport");
+    check(exportReport && menu->actions().contains(exportReport), "File menu is missing pose export");
+    check(!window.exportPoseReport(reportPath) && !QFile::exists(reportPath), "Idle state exported a report");
     auto* poseAction = window.findChild<QAction*>("actionRunPoseCut");
     check(poseAction && window.findChild<QMenu*>("menuEdit")->actions().contains(poseAction) && poseAction->isEnabled(),
           "Missing pose action");
@@ -292,11 +309,53 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(progress->maximum() == 3 && progress->value() == 3 && window.statusBar()->currentMessage().contains("Completed"),
           "Completed pose progress not delivered");
     check(window.spatialCameraMatrix() == userView, "Pose sequence reset user camera");
+    bool saveDialogOpened = false;
+    QTimer::singleShot(0, &window, [&]
+    {
+        if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
+        {
+            saveDialogOpened = dialog->acceptMode() == QFileDialog::AcceptSave;
+            dialog->setDirectory(reports.path());
+            auto* filename = dialog->findChild<QLineEdit*>("fileNameEdit");
+            if (!filename)
+            {
+                dialog->reject();
+                return;
+            }
+            filename->setText(QFileInfo(reportBase).fileName());
+            QMetaObject::invokeMethod(dialog, "accept");
+        }
+    });
+    exportReport->trigger();
+    check(saveDialogOpened, "File menu did not open a save dialog");
+    check(QFile::exists(reportPath), qPrintable(QStringLiteral("Missing JSON report. Window status: ") +
+                                               window.statusBar()->currentMessage()));
+    const auto reportBytes = readReport(reportPath);
+    const auto report = QJsonDocument::fromJson(reportBytes).object();
+    check(report.value("status") == "completed" && report.value("planned").toInt() == 3 &&
+              report.value("published").toInt() == 3 && report.value("waypoints").toInt() == 2 &&
+              report.value("request_to_settled_ms").isDouble() && report.value("domain_sequence_ms").isDouble() &&
+              report.value("step_timings").toObject().value("step_latency").toObject().value("observed").toInt() == 3,
+          "Saved report lost pose counts or timings");
+    const auto markdown = reportBase + ".md";
+    check(window.exportPoseReport(markdown) && readReport(markdown).contains("| completed |"),
+          "Markdown export lost the run summary");
+    check(!window.exportPoseReport(reports.filePath("missing/report.json")), "Invalid destination reported success");
+    check(!window.exportPoseReport(reportBase + ".txt"), "Unsupported report extension accepted");
     check(window.runSelectedPoseCut({}), "Prestart Stop fixture rejected");
+    check(!window.exportPoseReport(reportPath) && readReport(reportPath) == reportBytes,
+          "Busy report export replaced the previous file");
     stop->trigger();
     finishPreview(window);
     check(window.publishedPoseCount() == 0 && progress->value() == 0 &&
               window.statusBar()->currentMessage().contains("Cancelled"), "Prestart Stop published a sample");
+    check(window.exportPoseReport(reportPath), "Immediate cancellation report unavailable");
+    const auto cancelledBytes = readReport(reportPath);
+    const auto cancelled = QJsonDocument::fromJson(cancelledBytes).object();
+    check(cancelled.value("status") == "cancelled" && cancelled.value("published").toInt(-1) == 0 &&
+              cancelled.value("sequence").isNull() && cancelled.value("counters").isNull() &&
+              cancelled.value("domain_sequence_ms").isNull() && cancelled.value("request_to_settled_ms").isDouble(),
+          "Cancellation timing or unstarted-domain fields are wrong");
 
     list->setCurrentRow(2);
     preview->trigger();
@@ -309,6 +368,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     finishPreview(window);
     check(window.spatialCameraMatrix() == orbited, "Successful replacement did not fit the reloaded stock");
     check(progress->isHidden(), "Static load kept showing a previous pose run");
+    check(window.exportPoseReport(reportPath) && readReport(reportPath) == cancelledBytes,
+          "Static load changed the previous pose report");
     check(window.subdividePreview(1), "Prefix fixture subdivision rejected");
     finishPreview(window);
     list->setCurrentRow(3);
@@ -324,6 +385,20 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
               window.statusBar()->currentMessage().contains("Cancelled"), "Stop lost the published sample count");
     check(window.displayedMeshCount() == 7 && window.spatialPreviewError().isEmpty(),
           "Stop lost the cut made by the first sample");
+    check(window.exportPoseReport(reportPath), "Partial pose report unavailable");
+    const auto partial = QJsonDocument::fromJson(readReport(reportPath)).object();
+    check(partial.value("status") == "cancelled" && partial.value("published").toInt() == 1 &&
+              partial.value("counters").isObject(), "Partial run report lost the published cut");
+    GAPoseCutSettings invalidSampling;
+    invalidSampling.translationStep = 0;
+    check(window.runSelectedPoseCut(invalidSampling), "Failed-run fixture did not reach Workbench validation");
+    finishPreview(window);
+    check(window.exportPoseReport(reportPath), "Failed pose report unavailable");
+    const auto failed = QJsonDocument::fromJson(readReport(reportPath)).object();
+    check(failed.value("status") == "failed" && !failed.value("message").toString().isEmpty() &&
+              failed.value("sequence").isNull() && failed.value("counters").isNull() &&
+              failed.value("sampling").toObject().value("translation_step").toDouble(-1) == 0,
+          "Failed report lost the rejected settings or error");
     preview->trigger(); // Destroy the receiver with a pending wakeup.
 #else
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");

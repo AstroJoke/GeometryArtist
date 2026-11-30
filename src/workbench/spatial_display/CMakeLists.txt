@@ -29,4 +29,13 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ga.workbench.spatial_display_scheduler COMMAND gaSpatialDisplaySchedulerTests)
     set_tests_properties(ga.workbench.spatial_display_scheduler PROPERTIES TIMEOUT 30)
+
+    add_executable(gaSpatialPoseReportTests ${GA_SPATIAL_POSE_REPORT_TEST_SOURCES})
+    target_link_libraries(gaSpatialPoseReportTests PRIVATE GeometryArtist::WorkbenchSpatialDisplay)
+    set_target_properties(gaSpatialPoseReportTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
+        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    if(MSVC)
+        target_compile_options(gaSpatialPoseReportTests PRIVATE /utf-8)
+    endif()
+    add_test(NAME ga.workbench.pose_report COMMAND gaSpatialPoseReportTests)
 endif()

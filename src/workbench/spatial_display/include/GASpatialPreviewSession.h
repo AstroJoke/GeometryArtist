@@ -21,11 +21,24 @@ enum class GASpatialPreviewPoseStatus
     Cancelled,
     Stale
 };
+struct GASpatialTimingAggregate
+{
+    std::size_t count = 0;
+    double totalMs = 0, maximumMs = 0;
+};
+struct GASpatialPoseTimings
+{
+    GASpatialTimingAggregate queue, ownerPreparation, backgroundPreparation, computation, publicationWait, publication,
+        stepLatency;
+};
 struct GASpatialPreviewPoseState
 {
     GASpatialPreviewPoseStatus status = GASpatialPreviewPoseStatus::Idle;
-    std::size_t planned = 0, published = 0;
-    std::string message;
+    std::size_t planned = 0, published = 0, waypoints = 0;
+    std::optional<GASpatialPoseSequencePolicy> sampling;
+    GASpatialPoseTimings timings;
+    std::string message, displayError;
+    std::optional<ga::session::StepClock::time_point> accepted, settled;
     std::optional<GASpatialPoseProgress> latest;
     std::optional<GASpatialPoseReport> report;
 };
@@ -57,6 +70,7 @@ public:
 private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
                 std::optional<GASpatialPreviewMotion> motion = {});
+    void settlePoseReport();
     class Impl;
     std::unique_ptr<Impl> impl_;
 };
