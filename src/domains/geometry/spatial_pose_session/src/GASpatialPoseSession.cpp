@@ -103,7 +103,14 @@ public:
         auto& totals = report.totals;
         totals.candidates += step.statistics.candidates;
         totals.preparedBoundsRejected += step.statistics.preparedBoundsRejected;
+        totals.halfspacePlanes += step.statistics.halfspacePlanes;
+        totals.halfspaceTested += step.statistics.halfspaceTested;
+        totals.halfspaceRejected += step.statistics.halfspaceRejected;
+        totals.filterFailures += step.statistics.filterFailures;
+        totals.booleanCandidates += step.statistics.booleanCandidates;
         totals.booleans += step.statistics.booleans;
+        totals.filterPreparationMs += step.statistics.filterPreparationMs;
+        totals.filterEvaluationMs += step.statistics.filterEvaluationMs;
         totals.visitedCells += step.statistics.visitedCells;
         totals.testedObjects += step.statistics.testedObjects;
         totals.preparedWorkers += step.statistics.preparedWorkers;

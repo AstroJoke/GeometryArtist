@@ -17,6 +17,9 @@ public:
     GASpatialPartitionResult partition(const GASpatialGeometry& source, const ga::spatial_scene::OctreeCell& cell,
                                        double minChildExtent) const override;
 
+    std::vector<ga::spatial_scene::ConservativeHalfspace>
+    candidateHalfspaces(const GASpatialGeometry& operand, const GASpatialCandidateFilterPolicy& policy) const override;
+
 private:
     GAGeometryInputPrecision policy_;
 };

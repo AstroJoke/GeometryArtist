@@ -15,6 +15,7 @@ struct GASpatialSessionPolicy
     ga::session::SessionPolicy queue;
     std::size_t maxWorkers = GAAutomaticSpatialWorkerLimit;
     ga::spatial_scene::SubdivisionPolicy subdivision;
+    GASpatialCandidateFilterPolicy candidateFilter;
 };
 enum class GASpatialStepStatus
 {
@@ -29,6 +30,9 @@ struct GASpatialStepStatistics
     std::size_t preparedBoundsRejected = 0;
     std::size_t preparedWorkers = 0, usedWorkers = 0;
     std::size_t booleans = 0, updated = 0, erased = 0;
+    std::size_t halfspacePlanes = 0, halfspaceTested = 0, halfspaceRejected = 0;
+    std::size_t filterFailures = 0, booleanCandidates = 0;
+    double filterPreparationMs = 0, filterEvaluationMs = 0;
 };
 struct GASpatialStepReport
 {

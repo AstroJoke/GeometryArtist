@@ -42,6 +42,7 @@ public:
 private:
     friend class GACgalCoordinateAdapter;
     friend class GACgalSpatialGeometryAccess;
+    friend class GACgalSpatialCandidateAccess;
     friend class GACgalSpatialSubdivisionAccess;
     class Impl;
     std::unique_ptr<Impl> impl_;

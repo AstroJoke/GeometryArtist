@@ -2,10 +2,12 @@
 #include "GADataTypes.h"
 #include "GAGeometryTypes.h"
 #include "GASpatialGrid.h"
+#include "GASpatialHalfspaceFilter.h"
 
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 class GADataObject;
 class GADataStore;
@@ -48,11 +50,24 @@ public:
     virtual GASpatialGeometryResult difference(const GASpatialGeometry& input) = 0;
 };
 
+struct GASpatialCandidateFilterPolicy
+{
+    static constexpr std::size_t DefaultValidationLimit = 256;
+    bool enabled = true;
+    std::size_t maximumFaces = DefaultValidationLimit;
+    std::size_t maximumVertices = DefaultValidationLimit;
+};
 class IGASpatialGeometryBackend
 {
 public:
     virtual ~IGASpatialGeometryBackend() = default;
     virtual GASpatialGeometryResult importGeometry(const GADataObject& source) const = 0;
+    // Each plane must enclose the whole operand. Empty results leave all candidates eligible.
+    virtual std::vector<ga::spatial_scene::ConservativeHalfspace>
+    candidateHalfspaces(const GASpatialGeometry&, const GASpatialCandidateFilterPolicy&) const
+    {
+        return {};
+    }
     // May be called concurrently. Each worker retains its right operand for all differences in this step.
     virtual std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry& operand) const = 0;
 };

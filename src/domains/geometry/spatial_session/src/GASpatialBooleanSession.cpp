@@ -64,6 +64,7 @@ struct Job
     std::vector<GASpatialGeometryResult> outputs;
     std::vector<std::unique_ptr<IGASpatialBooleanWorker>> workers;
     GASpatialStepStatistics statistics;
+    GASpatialCandidateFilterPolicy filterPolicy;
     bool timeDifferences = false;
     std::vector<double> booleanMs;
 };
@@ -104,6 +105,7 @@ public:
     {
         subdivision.beginStep();
         job.timeDifferences = partitionBackend && policy.subdivision.enabled && policy.subdivision.booleanTimeLimitMs > 0;
+        job.filterPolicy = policy.candidateFilter;
         job.revision = version;
         const auto& bounds = job.enclosure;
         if (!bounds)
@@ -146,6 +148,36 @@ public:
                                                               {
                                                                   return !positiveOverlap(input.object.bounds, *actual);
                                                               });
+        if (!job.inputs.empty() && job.filterPolicy.enabled)
+        {
+            std::vector<ConservativeHalfspace> planes;
+            const auto began = ga::session::StepClock::now();
+            try
+            {
+                planes = backend.candidateHalfspaces(job.operand, job.filterPolicy);
+            }
+            catch (...)
+            {
+                ++job.statistics.filterFailures;
+            }
+            const auto preparedAt = ga::session::StepClock::now();
+            job.statistics.filterPreparationMs = std::chrono::duration<double, std::milli>(preparedAt - began).count();
+            job.statistics.halfspacePlanes = planes.size();
+            if (!planes.empty())
+            {
+                job.statistics.halfspaceTested = job.inputs.size();
+                job.statistics.halfspaceRejected =
+                    std::erase_if(job.inputs,
+                                  [&](const auto& input)
+                                  {
+                                      return outsideConvexHalfspaces(input.object.bounds, planes);
+                                  });
+            }
+            job.statistics.filterEvaluationMs =
+                std::chrono::duration<double, std::milli>(ga::session::StepClock::now() - preparedAt).count();
+        }
+        // Compact captured IDs/snapshots only; copy operands for workers after conservative rejection.
+        job.statistics.booleanCandidates = job.inputs.size();
         job.outputs.resize(job.inputs.size());
         if (job.timeDifferences)
             job.booleanMs.resize(job.inputs.size());

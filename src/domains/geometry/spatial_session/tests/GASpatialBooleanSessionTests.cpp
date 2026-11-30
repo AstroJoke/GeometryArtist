@@ -3,6 +3,7 @@
 #include <atomic>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 using namespace ga::spatial_scene;
@@ -37,6 +38,9 @@ GASpatialGeometry box(double low, double high)
 struct Control
 {
     std::atomic<int> factories = 0, differences = 0;
+    bool throwFilter = false;
+    std::vector<ConservativeHalfspace> planes;
+    std::atomic<unsigned> filters = 0;
     std::atomic<bool> notified = false;
     bool fail = false, throwFactory = false, synchronizePair = false;
     std::thread::id owner = std::this_thread::get_id();
@@ -82,6 +86,15 @@ public:
     GASpatialGeometryResult importGeometry(const GADataObject&) const override
     {
         return {};
+    }
+    std::vector<ConservativeHalfspace> candidateHalfspaces(const GASpatialGeometry&,
+                                                           const GASpatialCandidateFilterPolicy&) const override
+    {
+        require(std::this_thread::get_id() != control->owner, "Filter prepared on owner");
+        ++control->filters;
+        if (control->throwFilter)
+            throw std::runtime_error("Injected filter failure");
+        return control->planes;
     }
     std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry&) const override
     {
@@ -260,6 +273,67 @@ void deferredPreparation()
                 report.statistics.booleans == 1,
             "Deferred hit did not publish");
 }
+void candidateFiltering()
+{
+    for (int mode = 0; mode < 6; ++mode)
+    {
+        auto backend = std::make_shared<Backend>();
+        ConservativeHalfspace plane;
+        plane.normal[0] = {1, 1};
+        plane.offset = {-2.5, -2.5};
+        if (mode == 3)
+            plane.normal[0] = {-std::numeric_limits<double>::infinity(), std::numeric_limits<double>::infinity()};
+        if (mode == 4)
+            plane.normal[0] = {0, 1};
+        if (mode == 5)
+            plane.offset = {2, 2};
+        backend->control->planes = {plane};
+        backend->control->throwFilter = mode == 2;
+        GASpatialSessionPolicy policy;
+        policy.maxWorkers = 2;
+        policy.candidateFilter.enabled = mode != 0;
+        GASpatialBooleanSession session(backend, policy);
+        const auto a = session.insert(box(0, 2)), b = session.insert(box(3, 5)), revision = session.revision();
+        const auto held = session.get(b)->geometry;
+        GASpatialStepReport report;
+        session.submitDifference(box(-1, 6),
+                                 [&](const auto& r)
+                                 {
+                                     report = r;
+                                 });
+        drain(session);
+        const std::size_t rejected = mode == 1 ? 1 : mode == 5 ? 2 : 0;
+        require(report.status == GASpatialStepStatus::Published && report.statistics.candidates == 2 &&
+                    report.statistics.halfspaceRejected == rejected &&
+                    report.statistics.booleanCandidates == 2 - rejected && report.statistics.booleans == 2 - rejected,
+                "Filter candidate accounting incorrect");
+        require(report.statistics.filterFailures == (mode == 2 ? 1u : 0u) &&
+                    backend->control->filters == (mode == 0 ? 0u : 1u),
+                "Disabled/failing filter behavior incorrect");
+        if (rejected)
+            require(session.get(b)->geometry == held, "Rejected candidate ownership replaced");
+        if (mode == 5)
+            require(session.revision() == revision && session.get(a) && backend->control->factories == 0,
+                    "Entirely rejected batch created workers or changed scene");
+    }
+    auto backend = std::make_shared<Backend>();
+    GASpatialBooleanSession session(backend);
+    const auto id = session.insert(box(0, 1)), revision = session.revision();
+    auto preparation = std::make_shared<Preparation>();
+    preparation->enclosure = Bounds{{0, 0, 0}, {5, 5, 5}};
+    preparation->output = box(3, 4);
+    GASpatialStepReport report;
+    session.submitPreparedDifference(preparation,
+                                     [&](const auto& r)
+                                     {
+                                         report = r;
+                                     });
+    drain(session);
+    require(report.statistics.candidates == 1 && report.statistics.preparedBoundsRejected == 1 &&
+                report.statistics.booleans == 0 && backend->control->filters == 0 && session.revision() == revision &&
+                session.get(id),
+            "Actual prepared bounds did not refine broad query");
+}
 void interruptedPublication(bool cancel)
 {
     auto backend = std::make_shared<Backend>();
@@ -305,6 +379,7 @@ int main()
         sequenceAndEmptyMotion(2, teamSize);
         sequenceAndEmptyMotion(GAAutomaticSpatialWorkerLimit, teamSize);
         deferredPreparation();
+        candidateFiltering();
         failureIsAtomic();
         interruptedPublication(false);
         interruptedPublication(true);
