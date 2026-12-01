@@ -1,0 +1,541 @@
+#include "GASpatialPreviewSession.h"
+
+#include "GASpatialDisplayScheduler.h"
+#include "GASpatialMeshProjection.h"
+#include "GASpatialPoseReportWriter.h"
+
+#include <algorithm>
+#include <stdexcept>
+#include <thread>
+#include <utility>
+
+namespace
+{
+constexpr std::size_t ImportQueueLimit = 1;
+struct ImportJob
+{
+    std::shared_ptr<const ga::render::MeshGeometry> operand;
+    std::string operandError;
+    bool replace = false;
+    std::optional<GASpatialOperandSnapshot> placement;
+    ga::render::Matrix4f model;
+    GASpatialGeometryResult result;
+    std::shared_ptr<const GASpatialPoseSequence> sequence;
+};
+
+std::optional<ga::spatial_scene::Bounds> sceneBounds(const GASpatialBooleanSession& scene)
+{
+    std::optional<ga::spatial_scene::Bounds> result;
+    for (auto id : scene.ids())
+    {
+        const auto bounds = scene.get(id)->object.bounds;
+        if (!result)
+            result = bounds;
+        else
+            for (std::size_t axis = 0; axis < bounds.min.size(); ++axis)
+            {
+                result->min[axis] = std::min(result->min[axis], bounds.min[axis]);
+                result->max[axis] = std::max(result->max[axis], bounds.max[axis]);
+            }
+    }
+    return result;
+}
+} // namespace
+
+class GASpatialPreviewSession::Impl
+{
+public:
+    Impl(std::shared_ptr<const IGASpatialGeometryBackend> b, GASpatialSessionPolicy p, ga::session::Wakeup w,
+         std::shared_ptr<const IGASpatialMotionBackend> m, GASpatialPreviewDisplayPolicy displayPolicy)
+        : backend(std::move(b))
+        , motion(std::move(m))
+        , policy(p)
+        , displayPolicy(displayPolicy)
+        , wakeup(std::move(w))
+        , scene(makeScene())
+        , display(std::make_unique<GASpatialDisplayScheduler>(scene->scene(), wakeup))
+        , imports({ImportQueueLimit}, wakeup)
+    {
+    }
+    std::unique_ptr<GASpatialPoseSession> makeScene() const
+    {
+        if (motion)
+            return std::make_unique<GASpatialPoseSession>(backend, motion, policy, wakeup);
+        return std::make_unique<GASpatialPoseSession>(backend, policy, wakeup);
+    }
+    const std::thread::id owner = std::this_thread::get_id();
+    std::shared_ptr<const IGASpatialGeometryBackend> backend;
+    std::shared_ptr<const IGASpatialMotionBackend> motion;
+    GASpatialSessionPolicy policy;
+    GASpatialPreviewDisplayPolicy displayPolicy;
+    std::optional<GASpatialOperandSnapshot> positionedOperand;
+    std::optional<GASpatialOperandDisplay> desiredOperand, publishedOperand;
+    std::string desiredOperandError, publishedOperandError;
+    bool operandDirty = false;
+
+    void updateOperand(const ImportJob& job, std::optional<std::size_t> sample = {})
+    {
+        if (sample)
+        {
+            const auto request = job.sequence->request(*sample);
+            positionedOperand.emplace(request.source, request.localToScene, request.translation);
+        }
+        else if (job.placement)
+            positionedOperand = job.placement;
+        else
+            positionedOperand.emplace(job.result.geometry);
+        if (!displayPolicy.prepareOperand)
+            return;
+        operandDirty = true;
+        desiredOperand.reset();
+        desiredOperandError = job.operandError;
+        if (!job.operand)
+            return;
+        try
+        {
+            auto model = job.model;
+            if (sample)
+            {
+                model = gaSpatialOperandModel(positionedOperand->request().localToScene);
+            }
+            desiredOperand = GASpatialOperandDisplay{job.operand, model, 0, sample};
+        }
+        catch (const std::exception& error)
+        {
+            desiredOperandError = error.what();
+        }
+    }
+    GASpatialPreviewPoseState poseState;
+    ga::session::Wakeup wakeup;
+    std::unique_ptr<GASpatialPoseSession> scene;
+    std::unique_ptr<GASpatialDisplayScheduler> display;
+    std::unique_ptr<GASpatialPoseSession> replacementScene;
+    std::unique_ptr<GASpatialDisplayScheduler> replacementDisplay;
+    std::shared_ptr<ImportJob> imported;
+    std::string error;
+    std::optional<ga::spatial_scene::Bounds> publishedBounds;
+    ga::session::TaskQueue imports;
+    bool enqueueImport(const std::shared_ptr<ImportJob>& job, ga::session::Operation operation, bool poseRequest = false)
+    {
+        operation.complete = [this, job, poseRequest](const ga::session::StepCompletion& result)
+        {
+            if (result.status == ga::session::StepStatus::Published)
+                imported = job;
+            else if (result.status == ga::session::StepStatus::Failed)
+            {
+                try
+                {
+                    if (result.error)
+                        std::rethrow_exception(result.error);
+                    throw std::runtime_error("Spatial preparation failed");
+                }
+                catch (const std::exception& e)
+                {
+                    error = e.what();
+                }
+                catch (...)
+                {
+                    error = "Unknown spatial preparation failure";
+                }
+                if (poseRequest)
+                {
+                    poseState.status = GASpatialPreviewPoseStatus::Failed;
+                    poseState.message = error;
+                }
+            }
+        };
+        if (!imports.submit(std::move(operation)))
+            return false;
+        error.clear();
+        return true;
+    }
+    void notify() const noexcept
+    {
+        try
+        {
+            if (wakeup)
+                wakeup();
+        }
+        catch (...)
+        {
+        }
+    }
+    void check() const
+    {
+        if (owner != std::this_thread::get_id())
+            throw std::logic_error("Spatial preview owner thread required");
+    }
+};
+GASpatialPreviewSession::GASpatialPreviewSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
+                                                 GASpatialSessionPolicy policy, ga::session::Wakeup wakeup,
+                                                 std::shared_ptr<const IGASpatialMotionBackend> motion,
+                                                 GASpatialPreviewDisplayPolicy displayPolicy)
+    : impl_(std::make_unique<Impl>(std::move(backend), policy, std::move(wakeup), std::move(motion), displayPolicy))
+{
+}
+GASpatialPreviewSession::~GASpatialPreviewSession() = default;
+bool GASpatialPreviewSession::load(std::shared_ptr<const GADataObject> data)
+{
+    return submit(std::move(data), true);
+}
+bool GASpatialPreviewSession::subtract(std::shared_ptr<const GADataObject> data)
+{
+    return submit(std::move(data), false);
+}
+bool GASpatialPreviewSession::placeOperand(std::shared_ptr<const GADataObject> data,
+                                          ga::coordinates::FrameTransformSnapshot placement)
+{
+    return submitPlacement(std::move(data), {}, std::move(placement));
+}
+bool GASpatialPreviewSession::repositionOperand(ga::coordinates::FrameTransformSnapshot placement)
+{
+    impl_->check();
+    if (!impl_->positionedOperand)
+        return false;
+    return submitPlacement({}, impl_->positionedOperand->request().source, std::move(placement));
+}
+std::optional<GASpatialOperandSnapshot> GASpatialPreviewSession::capturePositionedOperand() const
+{
+    impl_->check();
+    if (pending())
+        throw std::logic_error("Cannot capture operand placement while preview work is pending");
+    return impl_->positionedOperand;
+}
+bool GASpatialPreviewSession::submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
+                                             ga::coordinates::FrameTransformSnapshot placement)
+{
+    impl_->check();
+    if (pending() || !impl_->motion || (!source && !data))
+        return false;
+
+    auto job = std::make_shared<ImportJob>();
+    const auto cachedMesh = source && impl_->desiredOperand ? impl_->desiredOperand->geometry : nullptr;
+    ga::session::Operation operation;
+    operation.compute = [job, backend = impl_->backend, motion = impl_->motion, display = impl_->displayPolicy.prepareOperand,
+                         data = std::move(data), source = std::move(source), placement = std::move(placement), cachedMesh]
+    {
+        job->result = source ? GASpatialGeometryResult{GAGeometryStatus::Success, source, {}} : backend->importGeometry(*data);
+        if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
+            throw std::runtime_error(job->result.message.empty() ? "Operand import failed" : job->result.message);
+
+        // Validate an absolute placement from the native source before publishing the overlay.
+        job->placement.emplace(job->result.geometry, placement);
+        const auto placed = job->placement->prepare(*motion);
+        if (placed.status != GAGeometryStatus::Success || !placed.geometry)
+            throw std::runtime_error(placed.message.empty() ? "Operand placement failed" : placed.message);
+        if (display)
+        {
+            job->model = gaSpatialOperandModel(placement);
+            job->operand = cachedMesh ? cachedMesh : gaProjectSpatialMesh(job->result.geometry);
+        }
+    };
+    return impl_->enqueueImport(job, std::move(operation));
+}
+bool GASpatialPreviewSession::runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion)
+{
+    impl_->check();
+    if (!impl_->motion)
+        return false;
+    return submit(std::move(data), false, std::move(motion));
+}
+GASpatialPreviewPoseState GASpatialPreviewSession::poseState() const
+{
+    impl_->check();
+    return impl_->poseState;
+}
+bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, bool replace,
+                                    std::optional<GASpatialPreviewMotion> motion)
+{
+    impl_->check();
+    if (!data || pending() || (!replace && impl_->scene->scene().ids().empty()))
+        return false;
+    const bool poseRequest = motion.has_value();
+    const auto waypointCount = motion ? motion->waypoints.size() : 0;
+    const auto operationCount = motion ? motion->operations.size() : 0;
+    const auto sampling = motion ? std::optional(motion->policy) : std::nullopt;
+    auto job = std::make_shared<ImportJob>();
+    job->replace = replace;
+    ga::session::Operation operation;
+    operation.compute = [job, data = std::move(data), backend = impl_->backend, motion = std::move(motion),
+                         prepareOperand = impl_->displayPolicy.prepareOperand && !replace]
+    {
+        const bool explicitOperations = motion && motion->policy.mode == GASpatialPoseSequenceMode::ExplicitOperations;
+        if (motion)
+        {
+            if (explicitOperations && (motion->operations.empty() || !motion->waypoints.empty()))
+                throw std::invalid_argument("Explicit operations require an operation list and no waypoints");
+            if (!explicitOperations && (motion->waypoints.empty() || !motion->operations.empty()))
+                throw std::invalid_argument("Waypoint mode requires waypoints and no operations");
+        }
+        job->result = backend->importGeometry(*data);
+        if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
+            throw std::runtime_error(job->result.message.empty() ? "Solid import failed" : job->result.message);
+        if (explicitOperations)
+            job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
+                                                                    motion->parentToScene, motion->operations,
+                                                                    motion->policy.maximumSamples);
+        else if (motion)
+            job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
+                                                                    motion->parentToScene, motion->waypoints,
+                                                                    motion->policy);
+        if (prepareOperand)
+        {
+            try
+            {
+                job->operand = gaProjectSpatialMesh(job->result.geometry);
+            }
+            catch (const std::exception& e)
+            {
+                job->operandError = e.what();
+            }
+            catch (...)
+            {
+                job->operandError = "Unknown operand display preparation failure";
+            }
+        }
+    };
+    if (!impl_->enqueueImport(job, std::move(operation), poseRequest))
+        return false;
+    if (poseRequest)
+    {
+        impl_->poseState = {};
+        impl_->poseState.accepted = ga::session::StepClock::now();
+        impl_->poseState.sampling = sampling;
+        impl_->poseState.waypoints = waypointCount;
+        impl_->poseState.inputOperations = operationCount;
+        impl_->poseState.status = GASpatialPreviewPoseStatus::Preparing;
+    }
+    return true;
+}
+bool GASpatialPreviewSession::subdivide(unsigned depth)
+{
+    impl_->check();
+    if (pending() || impl_->scene->scene().ids().empty())
+        return false;
+    try
+    {
+        impl_->scene->setSubdivisionCompletion(
+            [this](const auto& result)
+            {
+                if (result.status == GASpatialStepStatus::Failed)
+                    impl_->error = result.message;
+            });
+        impl_->scene->requestPrepartition(depth);
+        impl_->error.clear();
+        // Wake the owner so the first maintenance job can start.
+        impl_->notify();
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        impl_->error = e.what();
+        return false;
+    }
+}
+bool GASpatialPreviewSession::poll()
+{
+    impl_->check();
+    impl_->imports.poll();
+    if (impl_->imported)
+    {
+        const auto imported = std::exchange(impl_->imported, {});
+        try
+        {
+            if (imported->replace)
+            {
+                auto scene = impl_->makeScene();
+                scene->insert(imported->result.geometry);
+                auto display = std::make_unique<GASpatialDisplayScheduler>(scene->scene(), impl_->wakeup);
+                impl_->replacementDisplay = std::move(display);
+                impl_->replacementScene = std::move(scene);
+                impl_->replacementDisplay->request();
+            }
+            else if (imported->placement)
+            {
+                impl_->updateOperand(*imported);
+                // A preview with no stock needs its first empty frame at revision zero.
+                if (impl_->displayPolicy.prepareOperand && impl_->display->revision() != impl_->scene->scene().revision())
+                    impl_->display->request();
+            }
+            else if (imported->sequence)
+            {
+                impl_->poseState.planned = imported->sequence->size();
+                if (!impl_->scene->start(
+                        imported->sequence,
+                        [this](const GASpatialPoseReport& report)
+                        {
+                            impl_->poseState.report = report;
+                            impl_->poseState.message = report.message;
+                            impl_->poseState.published = report.published;
+                            switch (report.status)
+                            {
+                            case GASpatialPoseStatus::Completed:
+                                impl_->poseState.status = GASpatialPreviewPoseStatus::Completed;
+                                break;
+                            case GASpatialPoseStatus::Cancelled:
+                                impl_->poseState.status = GASpatialPreviewPoseStatus::Cancelled;
+                                break;
+                            case GASpatialPoseStatus::Stale:
+                                impl_->poseState.status = GASpatialPreviewPoseStatus::Stale;
+                                break;
+                            case GASpatialPoseStatus::Failed:
+                                impl_->poseState.status = GASpatialPreviewPoseStatus::Failed;
+                                break;
+                            }
+                            if (report.status == GASpatialPoseStatus::Failed ||
+                                report.status == GASpatialPoseStatus::Stale)
+                                impl_->error = report.message;
+                        },
+                        [this, imported](const GASpatialPoseProgress& progress)
+                        {
+                            impl_->poseState.latest = progress;
+                            gaAccumulatePoseTimings(impl_->poseState.timings, progress.step);
+                            if (progress.step.status == GASpatialStepStatus::Published)
+                            {
+                                ++impl_->poseState.published;
+                                impl_->updateOperand(*imported, progress.index);
+                            }
+                        }))
+                    throw std::runtime_error("Spatial pose runner is busy");
+                impl_->poseState.status = GASpatialPreviewPoseStatus::Running;
+            }
+            else if (!impl_->scene->submitDifference(imported->result.geometry,
+                                                     [this, imported](const auto& result)
+                                                     {
+                                                         if (result.status == GASpatialStepStatus::Published)
+                                                             impl_->updateOperand(*imported);
+                                                         else if (result.status == GASpatialStepStatus::Failed)
+                                                             impl_->error = result.message;
+                                                     }))
+                throw std::runtime_error("Spatial difference submission failed");
+        }
+        catch (const std::exception& e)
+        {
+            impl_->error = e.what();
+            if (imported->sequence)
+            {
+                impl_->poseState.status = GASpatialPreviewPoseStatus::Failed;
+                impl_->poseState.message = impl_->error;
+            }
+        }
+    }
+    bool replaced = false;
+    if (impl_->replacementDisplay)
+    {
+        if (impl_->replacementDisplay->poll())
+        {
+            // Publish the replacement only after its first frame is ready.
+            impl_->display = std::move(impl_->replacementDisplay);
+            impl_->scene = std::move(impl_->replacementScene);
+            impl_->positionedOperand.reset();
+            impl_->desiredOperand.reset();
+            impl_->publishedOperand.reset();
+            impl_->desiredOperandError.clear();
+            impl_->publishedOperandError.clear();
+            impl_->operandDirty = false;
+            replaced = true;
+        }
+        else if (!impl_->replacementDisplay->pending())
+        {
+            impl_->error = impl_->replacementDisplay->error();
+            impl_->replacementDisplay.reset();
+            impl_->replacementScene.reset();
+        }
+    }
+    const auto revision = impl_->scene->scene().revision();
+    impl_->scene->poll();
+    if (impl_->scene->scene().revision() != revision)
+        impl_->display->request();
+    const bool changed = impl_->display->poll() || replaced;
+    if (changed)
+        impl_->publishedBounds = sceneBounds(impl_->scene->scene());
+    settlePoseReport();
+    // A committed pose can move on a miss even when the stock revision stays the same.
+    if ((changed || impl_->operandDirty) && impl_->display->revision() == impl_->scene->scene().revision())
+    {
+        const bool operandChanged = impl_->operandDirty;
+        impl_->publishedOperand = impl_->desiredOperand;
+        impl_->publishedOperandError = impl_->desiredOperandError;
+        if (impl_->publishedOperand)
+            impl_->publishedOperand->sceneRevision = impl_->scene->scene().revision();
+        impl_->operandDirty = false;
+        return changed || operandChanged;
+    }
+    return changed;
+}
+void GASpatialPreviewSession::settlePoseReport()
+{
+    auto& state = impl_->poseState;
+    if (gaPoseReportTerminal(state.status) && !state.settled && !pending())
+    {
+        state.settled = ga::session::StepClock::now();
+        state.displayError = impl_->display->error();
+    }
+}
+void GASpatialPreviewSession::wait()
+{
+    impl_->check();
+    impl_->imports.wait();
+    impl_->scene->wait();
+    impl_->display->wait();
+    if (impl_->replacementDisplay)
+        impl_->replacementDisplay->wait();
+}
+void GASpatialPreviewSession::cancel()
+{
+    impl_->check();
+    if (impl_->poseState.status == GASpatialPreviewPoseStatus::Preparing)
+        impl_->poseState.status = GASpatialPreviewPoseStatus::Cancelled;
+    impl_->imports.cancel();
+    impl_->imported.reset();
+    impl_->scene->cancel();
+    if (impl_->replacementDisplay)
+        impl_->replacementDisplay->clear();
+    settlePoseReport();
+    impl_->notify();
+}
+bool GASpatialPreviewSession::pending() const
+{
+    impl_->check();
+    return impl_->imports.pending() || bool(impl_->imported) || bool(impl_->replacementDisplay) ||
+           impl_->scene->pending() || impl_->display->pending();
+}
+ga::render::MeshFrame GASpatialPreviewSession::frame() const
+{
+    impl_->check();
+    return impl_->display->frame();
+}
+std::optional<ga::spatial_scene::Bounds> GASpatialPreviewSession::bounds() const
+{
+    impl_->check();
+    return impl_->publishedBounds;
+}
+GASpatialDisplayStatistics GASpatialPreviewSession::displayStatistics() const
+{
+    impl_->check();
+    return impl_->display->statistics();
+}
+std::string GASpatialPreviewSession::error() const
+{
+    impl_->check();
+    return impl_->error.empty() ? impl_->display->error() : impl_->error;
+}
+
+GASpatialMeshSnapshot GASpatialPreviewSession::captureMesh() const
+{
+    impl_->check();
+    if (pending())
+        throw std::logic_error("Cannot capture a mesh while preview work is pending");
+    return GASpatialMeshSnapshot::capture(impl_->scene->scene());
+}
+
+std::optional<GASpatialOperandDisplay> GASpatialPreviewSession::operandDisplay() const
+{
+    impl_->check();
+    return impl_->publishedOperand;
+}
+std::string GASpatialPreviewSession::operandDisplayError() const
+{
+    impl_->check();
+    return impl_->publishedOperandError;
+}

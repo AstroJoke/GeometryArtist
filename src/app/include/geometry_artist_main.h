@@ -1,47 +1,100 @@
 #pragma once
 
-#include <memory>
+#ifdef GA_APP_MESH_IMPORT
+#include "GAFileUseCases.h"
+#endif
 
-#include <QObject>
+#ifdef GA_APP_SPATIAL_PREVIEW
+struct GAHelicalMeshRequest;
+#include "GABunnyRunSettings.h"
+#include "GAPoseCutSettings.h"
+#include "GARandomDemoSettings.h"
+#include "GAViewTypes.h"
+#include "GASpatialPlacementSettings.h"
+#include <array>
+#include <optional>
+#endif
+
 #include <QMainWindow>
-#include <QActionGroup>
-
-#include "main_window/ui_geometry_artist_main.h"
+#include <memory>
 
 class QActionGroup;
 class Ui_Geometry_artist_mainwindow;
 
 namespace geomart
 {
-	class BooleanScene;
-	class BooleanViewer;
-	class GeometryArtistMain : public QMainWindow
-	{
-		Q_OBJECT
+class GeometryArtistMain : public QMainWindow
+{
+    Q_OBJECT
 
-	public:
-		explicit GeometryArtistMain(QWidget *parent = nullptr, Qt::WindowFlags flags = {});
-		virtual ~GeometryArtistMain() override;
+public:
+    explicit GeometryArtistMain(QWidget* parent = nullptr, Qt::WindowFlags flags = {});
+    ~GeometryArtistMain() override;
 
-		GeometryArtistMain(const GeometryArtistMain &) = delete;
-		GeometryArtistMain &operator=(const GeometryArtistMain &) = delete;
-		GeometryArtistMain(GeometryArtistMain &&) = delete;
-		GeometryArtistMain &operator=(GeometryArtistMain &&) = delete;
+    GeometryArtistMain(const GeometryArtistMain&) = delete;
+    GeometryArtistMain& operator=(const GeometryArtistMain&) = delete;
+    GeometryArtistMain(GeometryArtistMain&&) = delete;
+    GeometryArtistMain& operator=(GeometryArtistMain&&) = delete;
 
-	public Q_SLOTS:
+#ifdef GA_APP_MESH_IMPORT
+    // Configure before importing. Replacing the plugin after import is rejected.
+    [[nodiscard]] bool initializeFileImport(const QString& pluginPath);
+    [[nodiscard]] QString fileImportError() const;
+    [[nodiscard]] GAImportResult importFile(const QString& filePath);
+    [[nodiscard]] std::size_t artifactCount() const noexcept;
+    [[nodiscard]] std::size_t dataObjectCount() const noexcept;
 
-	private:
-		void treatGUI();
-		void treatMenu();
-		void treatAction();
+public Q_SLOTS:
+    void openFile();
+#endif
 
-	private:
-		// TODO
-		// std::unique_ptr<GeomScene> scene_manager_;
-		// std::unique_ptr<GeomViewer> viewer_manager_;
+#ifdef GA_APP_SPATIAL_PREVIEW
+public:
+    [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
+    [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
+    [[nodiscard]] bool runDemoReplay(const QString& path);
+    [[nodiscard]] bool generateHelicalMesh(const GAHelicalMeshRequest& request);
+    [[nodiscard]] QString helicalMeshError() const;
+    [[nodiscard]] bool exportSpatialMesh(const QString& path);
+    [[nodiscard]] QString spatialMeshExportError() const;
+    [[nodiscard]] bool exportDemoReplay(const QString& path);
+    [[nodiscard]] bool exportDemoReport(const QString& path);
+    [[nodiscard]] bool exportPoseReport(const QString& path);
+    [[nodiscard]] bool runRandomDemo(GARandomDemoSettings settings = {});
+    [[nodiscard]] bool replayRandomDemo(const QString& path);
+    [[nodiscard]] bool exportRandomReplay(const QString& path);
+    [[nodiscard]] bool runBunnyDemo(GABunnyRunSettings settings = {});
+    [[nodiscard]] bool runSphereDemo(unsigned level = 1, unsigned partitionDepth = 1);
+    [[nodiscard]] bool placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned = false);
+    [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);
+    [[nodiscard]] std::size_t publishedPoseCount() const;
+    [[nodiscard]] bool previewSelectedMesh();
+    [[nodiscard]] bool subtractSelectedMesh();
+    [[nodiscard]] bool subdividePreview(unsigned depth = 1);
+    [[nodiscard]] std::optional<std::array<float, 16>> spatialOperandModel() const;
+    [[nodiscard]] bool spatialPreviewPending() const;
+    [[nodiscard]] QString spatialPreviewError() const;
+    [[nodiscard]] std::size_t displayedMeshCount() const;
 
-	private:
-		Ui_Geometry_artist_mainwindow *ui_ = nullptr;
-		QActionGroup *actgrpShading_ = nullptr;
-	};
-}
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+#endif
+
+private:
+    void treatGUI();
+    void treatMenu();
+    void treatAction();
+
+#ifdef GA_APP_SPATIAL_PREVIEW
+    bool submitSelectedSpatialMesh(bool replace);
+    QString reportPath(const QString& title, const QString& suggestedName);
+    void pumpSpatialPreview();
+    void updatePoseProgress();
+    void refreshSpatialFrame();
+#endif
+    class Impl;
+    std::unique_ptr<Impl> impl_;
+    Ui_Geometry_artist_mainwindow* ui_ = nullptr;
+    QActionGroup* actgrpShading_ = nullptr;
+};
+} // namespace geomart

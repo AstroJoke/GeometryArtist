@@ -1,0 +1,1 @@
+set(GA_CGAL_HELICAL_TESTS ${CMAKE_CURRENT_LIST_DIR}/GACgalHelicalSessionTests.cpp)

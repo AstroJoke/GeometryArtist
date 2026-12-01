@@ -4,6 +4,7 @@
 #include "GADataStore.h"
 #include "GASpatialBooleanSession.h"
 #include "GASpatialMotionPreparation.h"
+#include "GASpatialPoseSession.h"
 
 #include <atomic>
 #include <iostream>
@@ -141,6 +142,144 @@ void sweepInSession()
                 std::abs(volume(session.get(id)->geometry) - 24) < VolumeTolerance && volume(request.source) == 1,
             "Translation sweep did not remove intervening volume");
 }
+void sampledRotationSequence()
+{
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    auto tool = shape(*geometry, 0, 1), stock = shape(*geometry, -2, 3);
+    const RigidPose waypoints[] = {{{0, 0, 0}, {}}, {{.5, 0, 0}, axisAngle({0, 0, 1}, std::numbers::pi / 2)}};
+    GASpatialPoseSequencePolicy policy;
+    policy.sampling.maximumTranslationStep = .25;
+    policy.sampling.maximumRotationStepRadians = std::numbers::pi / 4;
+    FrameTransformSnapshot parent;
+    constexpr double Large = 18014398509481984.0;
+    parent.steps = {{{{Large, 0, 0}, {}}, false}, {{{1, 0, 0}, {}}, false}, {{{-Large, 0, 0}, {}}, false}};
+    auto plan = std::make_shared<const GASpatialPoseSequence>(tool, FrameId{1}, parent, waypoints, policy);
+    require(plan->size() == 3, "Unexpected rotation sample count");
+    GASpatialPoseSession session(geometry, motion, {{8}, 2});
+    const auto root = session.insert(stock);
+    session.requestPrepartition();
+    while (session.pending())
+    {
+        session.poll();
+        session.wait();
+    }
+    require(session.scene().ids().size() == 8, "Pose fixture partition failed");
+    GASpatialPoseReport report;
+    session.start(plan,
+                  [&](const auto& r)
+                  {
+                      report = r;
+                  });
+    while (session.pending())
+    {
+        session.poll();
+        session.wait();
+    }
+    require(report.status == GASpatialPoseStatus::Completed && report.published == 3, "Real sampled rotation failed");
+    // Compare each surviving leaf with independently replayed exact placements of the original source.
+    auto expected = stock;
+    for (std::size_t i = 0; i < plan->size(); ++i)
+    {
+        const auto placed = motion->prepare(plan->request(i));
+        require(placed.status == GAGeometryStatus::Success, "Reference placement failed");
+        const auto cut = geometry->createWorker(placed.geometry)->difference(expected);
+        require(cut.status == GAGeometryStatus::Success, "Reference difference failed");
+        expected = cut.geometry;
+    }
+    auto remainder = expected;
+    double actualVolume = 0;
+    for (const auto id : session.scene().ids())
+    {
+        const auto child = session.scene().get(id)->geometry;
+        const auto outside = geometry->createWorker(expected)->difference(child);
+        require(outside.status == GAGeometryStatus::Success && !outside.geometry->bounds(),
+                "Leaf outside reference result");
+        auto removed = geometry->createWorker(child)->difference(remainder);
+        require(removed.status == GAGeometryStatus::Success, "Reference coverage subtraction failed");
+        remainder = removed.geometry;
+        actualVolume += volume(child);
+        require(session.scene().cell(id)->root == root, "Sample changed fixed root");
+    }
+    require(!remainder->bounds() && actualVolume < volume(stock) && volume(tool) == 1 && volume(stock) == 125,
+            "Sampled cuts differ from exact replay or changed source");
+    // Endpoints alone must leave material removed by the intermediate tilted pose.
+    auto endpoints = stock;
+    for (const auto i : {std::size_t(0), plan->size() - 1})
+    {
+        auto placed = motion->prepare(plan->request(i));
+        endpoints = geometry->createWorker(placed.geometry)->difference(endpoints).geometry;
+    }
+    auto missed = geometry->createWorker(expected)->difference(endpoints);
+    require(missed.status == GAGeometryStatus::Success && missed.geometry->bounds(),
+            "Intermediate rotation was not exercised");
+}
+void explicitMixedSequence()
+{
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<ObservedMotion>();
+    auto source = shape(*geometry, 0, 1), stock = shape(*geometry, 0, 4);
+    const GASpatialPoseOperation operations[] = {
+        {{}, GASpatialMotionOperation::Placement, {}},
+        {{{1, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {2, 0, 0}},
+        {{{0, 3, 3}, {}}, GASpatialMotionOperation::Placement, {}},
+        {{{100, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {}}};
+    auto plan =
+        std::make_shared<const GASpatialPoseSequence>(source, FrameId{}, FrameTransformSnapshot{}, operations, 4);
+    GASpatialPoseSession session(geometry, motion);
+    const auto id = session.insert(stock);
+    GASpatialPoseReport report;
+    session.start(plan,
+                  [&](const auto& r)
+                  {
+                      report = r;
+                  });
+    while (session.pending())
+    {
+        session.poll();
+        session.wait();
+    }
+    require(report.status == GASpatialPoseStatus::Completed && report.published == 4 &&
+                report.publishedOperations.placements == 2 && report.publishedOperations.convexTranslations == 2 &&
+                motion->calls == 3,
+            "Mixed sequence or missed-sweep preparation failed");
+    require(std::abs(volume(session.scene().get(id)->geometry) - 59) < VolumeTolerance && volume(source) == 1 &&
+                volume(stock) == 64,
+            "Mixed cuts missed sweep interior, connected a gap, or mutated their source");
+    auto expected = stock;
+    for (std::size_t i = 0; i < plan->size(); ++i)
+    {
+        const auto cut = motion->native.prepare(plan->request(i));
+        require(cut.status == GAGeometryStatus::Success, "Mixed reference preparation failed");
+        const auto difference = geometry->createWorker(cut.geometry)->difference(expected);
+        require(difference.status == GAGeometryStatus::Success, "Mixed reference difference failed");
+        expected = difference.geometry;
+    }
+    sameSet(*geometry, session.scene().get(id)->geometry, expected);
+    // A valid placement followed by a nonconvex sweep must fail without undoing the first cut.
+    const auto hollow = geometry->createWorker(shape(*geometry, 1, 2))->difference(shape(*geometry, 0, 3));
+    require(hollow.status == GAGeometryStatus::Success, "Hollow sequence fixture failed");
+    const GASpatialPoseOperation invalidSweep[] = {{{}, GASpatialMotionOperation::Placement, {}},
+                                                   {{}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}},
+                                                   {{{0, 3, 3}, {}}, GASpatialMotionOperation::Placement, {}}};
+    GASpatialPoseSession failed(geometry, motion);
+    const auto failureId = failed.insert(shape(*geometry, -1, 4));
+    failed.start(std::make_shared<const GASpatialPoseSequence>(hollow.geometry, FrameId{}, FrameTransformSnapshot{},
+                                                               invalidSweep, std::size(invalidSweep)),
+                 [&](const auto& r)
+                 {
+                     report = r;
+                 });
+    while (failed.pending())
+    {
+        failed.poll();
+        failed.wait();
+    }
+    require(report.status == GASpatialPoseStatus::Failed && report.published == 1 &&
+                report.publishedOperations.convexTranslations == 0 &&
+                std::abs(volume(failed.scene().get(failureId)->geometry) - 99) < VolumeTolerance,
+            "Failed sweep published an invalid shape or discarded the successful prefix");
+}
 void rejectNonconvexAndInvalid()
 {
     GACgalSpatialGeometryAdapter geometry;
@@ -184,6 +323,8 @@ int main()
     {
         placementAndBounds();
         sweepInSession();
+        sampledRotationSequence();
+        explicitMixedSequence();
         rejectNonconvexAndInvalid();
         std::cout << "Exact placement, deferred convex translation and empty-motion filtering passed\n";
         return 0;

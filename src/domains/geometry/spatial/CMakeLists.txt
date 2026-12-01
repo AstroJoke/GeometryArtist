@@ -33,11 +33,17 @@ source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}" FILES
 
 if(BUILD_TESTING)
     add_executable(gaSpatialOctreeTests ${GA_SPATIAL_SCENE_OCTREE_TEST_SOURCES})
-    target_link_libraries(gaSpatialOctreeTests PRIVATE GeometryArtist::SpatialSceneCore)
-    set_target_properties(gaSpatialOctreeTests PROPERTIES CXX_EXTENSIONS OFF
-        AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
-    if(MSVC)
-        target_compile_options(gaSpatialOctreeTests PRIVATE /utf-8 /Zc:__cplusplus)
-    endif()
+    add_executable(gaSpatialSubdivisionPolicyTests ${GA_SPATIAL_SCENE_POLICY_TEST_SOURCES})
+    add_executable(gaSpatialGridTests ${GA_SPATIAL_SCENE_GRID_TEST_SOURCES})
+    foreach(target gaSpatialOctreeTests gaSpatialSubdivisionPolicyTests gaSpatialGridTests)
+        target_link_libraries(${target} PRIVATE GeometryArtist::SpatialSceneCore)
+        set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF
+            AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /utf-8)
+        endif()
+    endforeach()
     add_test(NAME spatial_scene_octree COMMAND gaSpatialOctreeTests)
+    add_test(NAME spatial_scene_subdivision_policy COMMAND gaSpatialSubdivisionPolicyTests)
+    add_test(NAME spatial_scene_halfspaces COMMAND gaSpatialGridTests)
 endif()

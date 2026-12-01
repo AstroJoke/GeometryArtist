@@ -7,7 +7,7 @@ target_sources(gaSpatialMotionContracts INTERFACE ${GA_SPATIAL_MOTION_CONTRACT_H
 target_link_libraries(gaSpatialMotionContracts INTERFACE GeometryArtist::SpatialGeometryContracts GeometryArtist::CoordinateContracts)
 add_library(gaSpatialMotionCore STATIC ${GA_SPATIAL_MOTION_HEADERS} ${GA_SPATIAL_MOTION_SOURCES})
 add_library(GeometryArtist::SpatialMotionCore ALIAS gaSpatialMotionCore)
-target_link_libraries(gaSpatialMotionCore PUBLIC GeometryArtist::SpatialMotionContracts PRIVATE GeometryArtist::SpatialSceneCore)
+target_link_libraries(gaSpatialMotionCore PUBLIC GeometryArtist::SpatialMotionContracts PRIVATE GeometryArtist::SpatialSceneCore GeometryArtist::CoordinateCore)
 set_target_properties(gaSpatialMotionCore PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF
     POSITION_INDEPENDENT_CODE ON AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 if(MSVC)

@@ -1,0 +1,533 @@
+#include "GACgalGeometryTestMeshes.h"
+#include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialMotionAdapter.h"
+#include "GASpatialBooleanSession.h"
+#include "GASpatialDisplayBridge.h"
+#include "GASpatialPreviewSession.h"
+#include "GASpatialPoseReportWriter.h"
+
+#include <future>
+#include <iostream>
+#include <limits>
+#include <map>
+
+using namespace ga::cgal_test;
+namespace
+{
+GASpatialGeometry box(const GACgalSpatialGeometryAdapter& backend, double lo, double hi)
+{
+    auto result = backend.importGeometry(*cube(lo, hi));
+    require(result.status == GAGeometryStatus::Success, "Import failed");
+    return result.geometry;
+}
+void drain(GASpatialBooleanSession& scene)
+{
+    while (scene.pending())
+    {
+        scene.poll();
+        scene.wait();
+    }
+}
+void sync(GASpatialDisplayBridge& bridge)
+{
+    auto request = bridge.capture();
+    auto result = std::async(std::launch::async,
+                             [request]
+                             {
+                                 return GASpatialDisplayBridge::prepare(request);
+                             })
+                      .get();
+    require(bridge.publish(result), "Display publish failed");
+}
+void resultSnapshot()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend);
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Snapshot stock load");
+    bool rejected = false;
+    try
+    {
+        (void)model.captureMesh();
+    }
+    catch (const std::logic_error&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Busy snapshot accepted");
+    drain();
+    require(model.subdivide(1), "Snapshot partition");
+    drain();
+    require(model.subtract(cube(-1, 1)), "Snapshot deletion");
+    drain();
+    const auto captured = model.captureMesh();
+    require(captured.bodyCount() == 7, "Deleted leaf was exported");
+    auto output = std::async(std::launch::async,
+                             [captured]
+                             {
+                                 return captured.build();
+                             })
+                      .get();
+    require(output->vertexCount() == 56 && output->indexCount() == 252 &&
+                std::abs(signedVolume(*output) - 7.0) < VolumeTolerance,
+            "Exported partitions lost faces, winding or volume");
+    require(model.subtract(cube(-2, 3)), "Full deletion rejected");
+    drain();
+    require(model.captureMesh().bodyCount() == 0 && model.captureMesh().build()->empty(),
+            "Empty scene exports stale leaves");
+    auto retained = std::async(std::launch::async,
+                               [captured]
+                               {
+                                   return captured.build();
+                               })
+                        .get();
+    require(retained->vertexCount() == 56 && std::abs(signedVolume(*retained) - 7.0) < VolumeTolerance,
+            "Later cuts modified captured geometry");
+}
+void preview()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend);
+    auto drainPreview = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    std::shared_ptr<const GADataObject> source = cube(0, 2);
+    require(model.load(source), "Preview load failed");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 1, "Loaded preview missing");
+    require(!model.runPoses(cube(0, 1), {}), "Static-only preview accepted motion");
+    require(model.subdivide(1), "Preview partition rejected");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 8, "Preview partition failed");
+    require(model.subtract(cube(-1, 1)), "Preview difference rejected");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 7, "Preview deletion missing");
+    auto previous = model.frame();
+    const auto bounds = model.bounds();
+    require(bounds && bounds->min[0] == 0 && bounds->max[0] == 2, "Published bounds missing");
+    require(model.load(mesh({0, 0, 0, 1, 0, 0, 0, 1, 0}, {0, 1, 2})), "Invalid input not queued");
+    drainPreview();
+    require(!model.error().empty() && model.frame().meshes[0].geometry == previous.meshes[0].geometry,
+            "Invalid load replaced state");
+    require(model.subtract(cube(-1, 3)), "Previous solid unavailable after failed load");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.empty() && !model.bounds(),
+            "Full subtraction retained a visible solid or bounds");
+    require(model.load(cube(3, 4)), "Replacement after full subtraction rejected");
+    drainPreview();
+    require(model.frame().meshes.size() == 1 && model.bounds() && model.bounds()->min[0] == 3,
+            "Replacement bounds or geometry missing");
+}
+void posePreview()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>());
+    const auto drainPreview = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Idle, "Unexpected initial pose state");
+    require(model.load(cube(0, 2)), "Pose stock rejected");
+    drainPreview();
+    std::shared_ptr<const GADataObject> cutter = cube(-1, 1);
+    GASpatialPreviewMotion motion;
+    ga::coordinates::RigidPose end;
+    end.translation = {.5, 0, 0};
+    end.rotation = ga::coordinates::axisAngle({0, 0, 1}, .2);
+    motion.waypoints = {{}, end};
+    motion.policy.sampling.maximumTranslationStep = .25;
+    motion.policy.sampling.maximumRotationStepRadians = .2;
+    const auto stockFrame = model.frame();
+    auto request = motion;
+    require(model.runPoses(cutter, request), "Pose command rejected");
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Preparing, "Pose command not preparing");
+    request.waypoints.clear();
+    require(!model.load(cube(0, 2)) && !model.subtract(cutter) && !model.subdivide(1), "Pose failed to reserve scene");
+    drainPreview();
+    const auto state = model.poseState();
+    require(model.error().empty() && state.status == GASpatialPreviewPoseStatus::Completed && state.planned == 3 &&
+                state.published == 3 && state.report && state.report->totals.booleans > 0,
+            "Pose result/report missing");
+    require(state.latest && state.latest->index == 2, "Last pose progress missing");
+    auto frame = model.frame();
+    require(frame.meshes.size() == 1 && frame.meshes.front().geometry != stockFrame.meshes.front().geometry,
+            "Preview still displays the stock from before the pose sequence");
+    auto invalid = motion;
+    invalid.policy.sampling.maximumTranslationStep = 0;
+    require(model.runPoses(cutter, invalid), "Invalid pose request not sent for validation");
+    drainPreview();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && !model.poseState().report &&
+                !model.error().empty(),
+            "Sampling failure missing");
+    require(frame.meshes[0].geometry == model.frame().meshes[0].geometry, "Sampling failure changed scene");
+    require(model.runPoses(cutter, motion), "Prestart cancellation fixture");
+    model.cancel();
+    drainPreview();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Cancelled && model.poseState().published == 0 &&
+                !model.poseState().report,
+            "Cancelled preparation published cuts");
+    require(model.load(cube(0, 2)), "Prefix fixture reload");
+    drainPreview();
+    const auto reloaded = model.frame();
+    require(model.runPoses(cutter, motion), "Prefix fixture start");
+    while (model.poseState().published == 0 && model.pending())
+    {
+        model.poll();
+        model.wait();
+    }
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Running && model.poseState().published == 1, "First sample not observed independently");
+    model.cancel();
+    drainPreview();
+    const auto cancelled = model.poseState();
+    require(cancelled.status == GASpatialPreviewPoseStatus::Cancelled && cancelled.report &&
+                cancelled.report->published == 1,
+            "Cancellation did not preserve the published prefix");
+    const auto prefix = model.frame();
+    require(model.error().empty() && prefix.meshes.size() == 1 &&
+                prefix.meshes.front().geometry != reloaded.meshes.front().geometry,
+            "Cancelled prefix not displayed");
+    require(model.subtract(cutter), "Static difference unavailable after pose cancellation");
+    drainPreview();
+    require(model.error().empty() && model.poseState().report &&
+                model.poseState().report->sequence == cancelled.report->sequence,
+            "Static difference failed or discarded the last pose report");
+}
+void mixedPreview()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>());
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Mixed preview stock rejected");
+    drain();
+    require(model.subdivide(1), "Mixed preview partition rejected");
+    drain();
+    GASpatialPreviewMotion motion;
+    motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    motion.operations = {{{}, GASpatialMotionOperation::Placement, {}},
+                         {{}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}}};
+    require(model.runPoses(cube(0, 1), motion), "Mixed preview command rejected");
+    motion.operations.clear(); // The accepted request owns its copy.
+    drain();
+    const auto state = model.poseState();
+    require(model.error().empty() && state.status == GASpatialPreviewPoseStatus::Completed &&
+                state.inputOperations == 2 && state.waypoints == 0 && state.planned == 2 && state.published == 2 &&
+                state.report && state.report->totals.erased == 2 && model.frame().meshes.size() == 6,
+            "Mixed command did not publish empty-leaf removal through the display");
+    require(state.latest && state.latest->operation == GASpatialMotionOperation::ConvexTranslation &&
+                state.latest->translation.x == 1,
+            "Mixed progress lost displacement");
+    const auto json = gaPoseReportJson(state);
+    require(json.find("explicit_operations") != std::string::npos &&
+                json.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1}") != std::string::npos,
+            "Mixed report counts/semantics missing");
+    const auto frame = model.frame();
+    auto ambiguous = motion;
+    ambiguous.waypoints = {{}};
+    ambiguous.operations = {{{}, GASpatialMotionOperation::Placement, {}}};
+    require(model.runPoses(cube(0, 1), ambiguous), "Mixed invalid request not queued");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && !model.error().empty() &&
+                !model.poseState().report && frame.meshes.front().geometry == model.frame().meshes.front().geometry,
+            "Ambiguous inputs changed geometry or silently ignored waypoints");
+    ambiguous.waypoints.clear();
+    ambiguous.policy.mode = GASpatialPoseSequenceMode::SampledMotion;
+    require(model.runPoses(cube(0, 1), ambiguous), "Wrong mode not queued");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed,
+            "Operations silently accepted in waypoint mode");
+    GASpatialPreviewMotion partial;
+    partial.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    partial.operations = {{{{0, 1, 0}, {}}, GASpatialMotionOperation::Placement, {}},
+                          {{{0, 1, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}}};
+    require(model.runPoses(cube(0, 1), partial), "Partial mixed request rejected");
+    while (model.pending() && model.poseState().published == 0)
+    {
+        model.poll();
+        model.wait();
+    }
+    model.cancel();
+    drain();
+    const auto cancelled = model.poseState();
+    require(cancelled.status == GASpatialPreviewPoseStatus::Cancelled && cancelled.report &&
+                cancelled.settled && cancelled.published == 1 && model.frame().meshes.size() == 5 &&
+                gaPoseReportMarkdown(cancelled).find("| Convex translation | 1 | 0 |") != std::string::npos,
+            "Cancelled mixed run lost its published placement or counted the pending sweep");
+}
+void nonCuttingPlacement()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(!model.repositionOperand({}), "Missing placement accepted");
+    require(model.placeOperand(cube(0, 1), {}), "Placement without stock");
+    drain();
+    require(model.capturePositionedOperand() && model.operandDisplay() &&
+                model.frame().meshes.empty(),
+            "Free placement created stock or cut endpoint");
+    require(model.load(cube(0, 2)), "Placement stock");
+    drain();
+    require(!model.capturePositionedOperand(), "Load retained obsolete placement");
+    require(model.subdivide(1), "Placement partition");
+    drain();
+    const auto frame = model.frame();
+    const auto revision = model.captureMesh().revision();
+    ga::coordinates::FrameTransformSnapshot first;
+    first.steps = {{{{5, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, std::acos(-1) / 2)}, false}};
+    require(model.placeOperand(cube(0, 1), first), "Rotated placement");
+    require(!model.placeOperand(cube(0, 1), {}), "Placement not exclusive");
+    drain();
+    auto active = model.capturePositionedOperand();
+    require(active && model.captureMesh().revision() == revision &&
+                model.frame().meshes.size() == 8 && model.operandDisplay(),
+            "Placement changed stock or cut history");
+    for (std::size_t i = 0; i < frame.meshes.size(); ++i)
+        require(model.frame().meshes[i].id == frame.meshes[i].id &&
+                    model.frame().meshes[i].geometry == frame.meshes[i].geometry,
+                "Placement rebuilt stock display");
+    const auto overlay = model.operandDisplay()->geometry;
+    auto placed = active->prepare(*motion);
+    require(placed.status == GAGeometryStatus::Success && std::abs(placed.geometry->bounds()->min[0] - 4) < 1e-12 &&
+                std::abs(placed.geometry->bounds()->max[0] - 5) < 1e-12,
+            "Absolute placement order wrong");
+    const auto source = active->request().source;
+    require(model.repositionOperand({}), "Reposition original source");
+    drain();
+    require(model.operandDisplay()->geometry == overlay && model.capturePositionedOperand()->request().source == source &&
+                model.capturePositionedOperand()->prepare(*motion).geometry->bounds()->min[0] == 0,
+            "Reposition reimported or accumulated previous transform");
+    auto invalid = first;
+    invalid.steps.front().localToParent.rotation = {0, 0, 0, 0};
+    require(model.repositionOperand(invalid), "Invalid placement fixture");
+    drain();
+    require(!model.error().empty() && model.capturePositionedOperand()->request().localToScene.steps.empty() &&
+                model.captureMesh().revision() == revision,
+            "Failed placement changed published state");
+    require(model.repositionOperand(first), "Cancel placement fixture");
+    model.cancel();
+    drain();
+    require(model.capturePositionedOperand()->request().localToScene.steps.empty(), "Cancelled placement published");
+    require(model.subtract(cube(-1, 1)), "Static cut");
+    drain();
+    const auto cutSource = model.capturePositionedOperand()->request().source;
+    require(cutSource != source && model.repositionOperand(first), "Reposition the last cutting operand");
+    drain();
+    require(model.capturePositionedOperand()->request().source == cutSource &&
+                model.frame().meshes.size() == 7, "Moving the last cutter changed the stock");
+
+    GASpatialPreviewSession headless(backend, {}, {}, motion);
+    require(headless.placeOperand(cube(0, 1), first), "Headless placement");
+    while (headless.pending())
+    {
+        headless.poll();
+        headless.wait();
+    }
+    require(headless.capturePositionedOperand() && !headless.operandDisplay(),
+            "Native placement incorrectly depends on the optional wireframe");
+}
+void operandPoseDisplay()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Operand display stock");
+    drain();
+    const auto stock = model.frame().meshes.front().geometry;
+    const auto revision = model.captureMesh().revision();
+    GASpatialPreviewMotion motion;
+    motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    motion.parentToScene.steps = {{{{10, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, std::acos(-1) / 2)}, false}};
+    motion.operations = {{{}, GASpatialMotionOperation::Placement, {}},
+                         {{{1, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}},
+                         {{{1, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {2, 0, 0}}};
+    require(model.runPoses(cube(0, .25), motion), "Operand display operations");
+    std::shared_ptr<const ga::render::MeshGeometry> geometry;
+    std::size_t observed = 0;
+    while (model.pending())
+    {
+        model.poll();
+        if (const auto display = model.operandDisplay())
+        {
+            if (!geometry)
+                geometry = display->geometry;
+            require(display->geometry == geometry, "Pose updates rebuilt source display mesh");
+            require(display->sceneRevision == revision && model.frame().meshes.front().geometry == stock,
+                    "Nonintersecting operation rebuilt stock or lost display revision");
+            observed = std::max(observed, display->sample.value() + 1);
+        }
+        model.wait();
+    }
+    const auto display = model.operandDisplay();
+    require(observed == 3 && display && display->sample == 2 && geometry->triangles.size() == 36,
+            "No-op poses did not update the display");
+    const auto& m = display->model.elements;
+    require(std::abs(m[12] - 12) < 1e-5 && std::abs(m[13] - 1) < 1e-5 && std::abs(m[1] - 1) < 1e-5,
+            "Sweep endpoint did not use parent rotation followed by scene displacement");
+    for (const auto& v : geometry->triangles)
+        require(v.position[0] <= .25f, "Displayed swept hull instead of source operand");
+    require(model.subdivide(1), "Partition displayed stock");
+    drain();
+    const auto partitioned = model.operandDisplay();
+    require(partitioned && partitioned->sceneRevision != revision &&
+                partitioned->sceneRevision == model.captureMesh().revision() &&
+                partitioned->geometry == geometry && partitioned->model == display->model,
+            "Stock subdivision lost the last operand or left its revision behind");
+    require(model.runPoses(cube(0, .25), motion), "Cancelled display fixture");
+    model.cancel();
+    drain();
+    require(model.operandDisplay()->geometry == geometry && model.operandDisplay()->model == display->model,
+            "Unpublished cancelled request changed operand display");
+    auto invalid = motion;
+    invalid.operations.clear();
+    require(model.runPoses(cube(0, .25), invalid), "Failed display fixture");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed &&
+                model.operandDisplay()->geometry == geometry,
+            "Preparation failure changed published operand");
+    require(model.load(cube(0, 2)), "Operand display clear");
+    drain();
+    require(!model.operandDisplay(), "New stock kept old operand");
+    GASpatialPreviewMotion rotating;
+    rotating.waypoints = {{}, {{.5, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, .2)}};
+    rotating.policy.sampling.maximumTranslationStep = .25;
+    rotating.policy.sampling.maximumRotationStepRadians = .2;
+    require(model.runPoses(cube(0, .25), rotating), "Rotating display fixture");
+    while (model.pending() && model.poseState().published == 0)
+    {
+        model.poll();
+        model.wait();
+    }
+    model.cancel();
+    drain();
+    require(model.poseState().published == 1 && model.operandDisplay() && model.operandDisplay()->sample == 0 &&
+                model.operandDisplay()->sceneRevision == model.captureMesh().revision(),
+            "Cancelled prefix displayed an uncommitted pose");
+    require(model.runPoses(cube(0, .25), rotating), "Rotating restart");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && model.poseState().published == 2 &&
+                model.operandDisplay()->sample == 1 &&
+                std::abs(model.operandDisplay()->model.elements[0] - std::cos(.1)) < 1e-5 &&
+                std::abs(model.operandDisplay()->model.elements[12] - .25) < 1e-5,
+            "Non-manifold rejection advanced display beyond the committed prefix");
+    require(model.load(cube(0, 2)), "Valid rotation fixture reload");
+    drain();
+    require(model.runPoses(cube(-1, 1), rotating), "Valid rotating operand");
+    drain();
+    require(model.error().empty(), "Valid rotation failed");
+    require(model.poseState().published == 3 && model.operandDisplay()->sample == 2 &&
+                std::abs(model.operandDisplay()->model.elements[0] - std::cos(.2)) < 1e-5 &&
+                std::abs(model.operandDisplay()->model.elements[12] - .5) < 1e-5,
+            "Sampled rotation model wrong");
+}
+void test()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialBooleanSession scene(backend);
+    auto stock = box(*backend, 0, 2);
+    const auto root = scene.insert(stock);
+    GASpatialDisplayBridge bridge(scene);
+    sync(bridge);
+    const auto first = bridge.frame();
+    require(first.meshes.size() == 1 && first.meshes[0].geometry->triangles.size() == 36, "Cube display export failed");
+    scene.requestPrepartition(1);
+    drain(scene);
+    sync(bridge);
+    const auto partitioned = bridge.frame();
+    require(partitioned.meshes.size() == 8 && bridge.statistics().exported == 8 && bridge.statistics().removed == 1,
+            "Partition display replacement failed");
+    std::map<std::uint64_t, std::shared_ptr<const ga::render::MeshGeometry>> meshes;
+    std::vector<unsigned char> previous;
+    for (const auto& draw : partitioned.meshes)
+    {
+        require(draw.id != root && draw.batchGroup == root, "Child/root identity lost");
+        require(scene.cell(draw.id)->path >= previous, "Display lost octree locality order");
+        previous = scene.cell(draw.id)->path;
+        meshes.emplace(draw.id, draw.geometry);
+        for (const auto& vertex : draw.geometry->triangles)
+            for (auto v : vertex.normal)
+                require(std::isfinite(v), "Invalid display normal");
+    }
+    GASpatialStepReport report;
+    scene.submitDifference(box(*backend, -1, 1),
+                           [&](const auto& r)
+                           {
+                               report = r;
+                           });
+    drain(scene);
+    sync(bridge);
+    require(report.status == GASpatialStepStatus::Published && report.statistics.erased == 1, "Expected leaf deletion");
+    require(bridge.statistics().removed == 1 && bridge.statistics().reused == 7 && bridge.statistics().exported == 0,
+            "Leaf deletion reexported survivors");
+    const auto after = bridge.frame();
+    for (const auto& draw : after.meshes)
+        require(draw.geometry == meshes.at(draw.id), "Survivor display identity changed");
+    scene.submitDifference(box(*backend, 0.5, 1.5),
+                           [&](const auto& r)
+                           {
+                               report = r;
+                           });
+    drain(scene);
+    sync(bridge);
+    require(report.status == GASpatialStepStatus::Published && bridge.statistics().exported == 7,
+            "Partial cuts did not update meshes");
+    require(first.meshes[0].geometry->triangles.size() == 36 && partitioned.meshes.size() == 8,
+            "Prior display snapshots invalidated");
+    require(stock->bounds()->max[0] == 2, "Display mutated original geometry");
+    ga::render::validateMeshFrame(bridge.frame());
+}
+} // namespace
+int main()
+{
+    try
+    {
+        test();
+        preview();
+        resultSnapshot();
+        posePreview();
+        mixedPreview();
+        nonCuttingPlacement();
+        operandPoseDisplay();
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

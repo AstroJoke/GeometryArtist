@@ -1,0 +1,3 @@
+set(GA_SPATIAL_POSE_SESSION_HEADERS include/GASpatialPoseSession.h)
+set(GA_SPATIAL_POSE_SESSION_SOURCES src/GASpatialPoseSession.cpp)
+set(GA_SPATIAL_POSE_SESSION_TEST_SOURCES tests/GASpatialPoseSessionTests.cpp)

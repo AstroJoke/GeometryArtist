@@ -2,10 +2,12 @@
 #include "GADataTypes.h"
 #include "GAGeometryTypes.h"
 #include "GASpatialGrid.h"
+#include "GASpatialHalfspaceFilter.h"
 
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 class GADataObject;
 class GADataStore;
@@ -16,6 +18,11 @@ class IGASpatialGeometrySnapshot
 public:
     virtual ~IGASpatialGeometrySnapshot() = default;
     virtual std::optional<ga::spatial_scene::Bounds> bounds() const noexcept = 0;
+    // Cached native face count, when the backend can supply it.
+    virtual std::optional<std::size_t> boundaryFaceCount() const noexcept
+    {
+        return std::nullopt;
+    }
     virtual GADataHandle exportGeometry(const char* name, GADataStore& destination) const = 0;
 };
 using GASpatialGeometry = std::shared_ptr<const IGASpatialGeometrySnapshot>;
@@ -43,11 +50,24 @@ public:
     virtual GASpatialGeometryResult difference(const GASpatialGeometry& input) = 0;
 };
 
+struct GASpatialCandidateFilterPolicy
+{
+    static constexpr std::size_t DefaultValidationLimit = 256;
+    bool enabled = true;
+    std::size_t maximumFaces = DefaultValidationLimit;
+    std::size_t maximumVertices = DefaultValidationLimit;
+};
 class IGASpatialGeometryBackend
 {
 public:
     virtual ~IGASpatialGeometryBackend() = default;
     virtual GASpatialGeometryResult importGeometry(const GADataObject& source) const = 0;
+    // Each plane must enclose the whole operand. Empty results leave all candidates eligible.
+    virtual std::vector<ga::spatial_scene::ConservativeHalfspace>
+    candidateHalfspaces(const GASpatialGeometry&, const GASpatialCandidateFilterPolicy&) const
+    {
+        return {};
+    }
     // May be called concurrently. Each worker retains its right operand for all differences in this step.
     virtual std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry& operand) const = 0;
 };

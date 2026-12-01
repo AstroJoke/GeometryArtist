@@ -1,0 +1,8 @@
+#pragma once
+#include "GACoordinateFrames.h"
+#include "GAMeshFrame.h"
+#include "IGASpatialGeometryBackend.h"
+// Private display projection; never changes exact geometry.
+std::shared_ptr<const ga::render::MeshGeometry> gaProjectSpatialMesh(const GASpatialGeometry& geometry);
+ga::render::Matrix4f gaSpatialOperandModel(const ga::coordinates::FrameTransformSnapshot& placement,
+                                           ga::coordinates::Vector3 sceneDisplacement = {});

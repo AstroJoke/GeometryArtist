@@ -1,6 +1,7 @@
 #include "GASpatialBooleanSession.h"
 
 #include "GASpatialOctree.h"
+#include "IGASpatialSubdivisionBackend.h"
 
 #include <algorithm>
 #include <exception>
@@ -16,12 +17,14 @@
 namespace
 {
 using namespace ga::spatial_scene;
-int workerCount(std::size_t candidates, std::size_t limit)
+int workerCount(std::size_t candidates, std::size_t limit, bool maintenance)
 {
     int available = 1;
 #ifdef GA_SPATIAL_USE_OPENMP
     available = std::max(1, omp_get_max_threads());
 #endif
+    if (maintenance && available > 1)
+        --available;
     const auto requested = limit ? std::min(limit, static_cast<std::size_t>(available)) : available;
     return static_cast<int>(std::min(candidates, static_cast<std::size_t>(requested)));
 }
@@ -61,6 +64,16 @@ struct Job
     std::vector<GASpatialGeometryResult> outputs;
     std::vector<std::unique_ptr<IGASpatialBooleanWorker>> workers;
     GASpatialStepStatistics statistics;
+    GASpatialCandidateFilterPolicy filterPolicy;
+    bool timeDifferences = false;
+    std::vector<double> booleanMs;
+};
+struct PartitionJob
+{
+    SubdivisionTicket ticket;
+    OctreeCell cell;
+    GASpatialGeometry source;
+    GASpatialPartitionResult result;
 };
 } // namespace
 class GASpatialBooleanSession::Impl
@@ -69,7 +82,10 @@ public:
     Impl(std::shared_ptr<const IGASpatialGeometryBackend> value, GASpatialSessionPolicy settings,
          ga::session::Wakeup wakeup)
         : backend(std::move(value))
-        , maxWorkers(settings.maxWorkers)
+        , policy(settings)
+        , partitionBackend(std::dynamic_pointer_cast<const IGASpatialSubdivisionBackend>(backend))
+        , subdivision(settings.subdivision)
+        , maintenance({1}, wakeup)
         , session(settings.queue, std::move(wakeup))
     {
         if (!backend)
@@ -87,6 +103,9 @@ public:
     }
     void prepare(Job& job)
     {
+        subdivision.beginStep();
+        job.timeDifferences = partitionBackend && policy.subdivision.enabled && policy.subdivision.booleanTimeLimitMs > 0;
+        job.filterPolicy = policy.candidateFilter;
         job.revision = version;
         const auto& bounds = job.enclosure;
         if (!bounds)
@@ -100,10 +119,11 @@ public:
             if (positiveOverlap(object.bounds, *bounds))
             {
                 job.inputs.push_back({object, bodies.at(id)});
+                observe(subdivision, object, bodies.at(id), 0, true);
             }
         }
         job.statistics.candidates = job.inputs.size();
-        job.workers.resize(workerCount(job.inputs.size(), maxWorkers));
+        job.workers.resize(workerCount(job.inputs.size(), policy.maxWorkers, maintenance.pending()));
     }
     static void preparePrivate(Job& job, const IGASpatialGeometryBackend& backend)
     {
@@ -128,7 +148,39 @@ public:
                                                               {
                                                                   return !positiveOverlap(input.object.bounds, *actual);
                                                               });
+        if (!job.inputs.empty() && job.filterPolicy.enabled)
+        {
+            std::vector<ConservativeHalfspace> planes;
+            const auto began = ga::session::StepClock::now();
+            try
+            {
+                planes = backend.candidateHalfspaces(job.operand, job.filterPolicy);
+            }
+            catch (...)
+            {
+                ++job.statistics.filterFailures;
+            }
+            const auto preparedAt = ga::session::StepClock::now();
+            job.statistics.filterPreparationMs = std::chrono::duration<double, std::milli>(preparedAt - began).count();
+            job.statistics.halfspacePlanes = planes.size();
+            if (!planes.empty())
+            {
+                job.statistics.halfspaceTested = job.inputs.size();
+                job.statistics.halfspaceRejected =
+                    std::erase_if(job.inputs,
+                                  [&](const auto& input)
+                                  {
+                                      return outsideConvexHalfspaces(input.object.bounds, planes);
+                                  });
+            }
+            job.statistics.filterEvaluationMs =
+                std::chrono::duration<double, std::milli>(ga::session::StepClock::now() - preparedAt).count();
+        }
+        // Compact captured IDs/snapshots only; copy operands for workers after conservative rejection.
+        job.statistics.booleanCandidates = job.inputs.size();
         job.outputs.resize(job.inputs.size());
+        if (job.timeDifferences)
+            job.booleanMs.resize(job.inputs.size());
         job.workers.resize(std::min(job.workers.size(), job.inputs.size()));
         const auto count = static_cast<int>(job.workers.size());
         if (!count)
@@ -157,6 +209,15 @@ public:
             if (error)
                 std::rethrow_exception(error);
     }
+    static GASpatialGeometryResult difference(Job& job, std::size_t index, IGASpatialBooleanWorker& worker)
+    {
+        if (!job.timeDifferences)
+            return worker.difference(job.inputs[index].geometry);
+        const auto started = ga::session::StepClock::now();
+        auto result = worker.difference(job.inputs[index].geometry);
+        job.booleanMs[index] = std::chrono::duration<double, std::milli>(ga::session::StepClock::now() - started).count();
+        return result;
+    }
     static void compute(Job& job)
     {
         const auto count = static_cast<int>(job.workers.size());
@@ -168,7 +229,7 @@ public:
             for (std::size_t i = 0; i < job.inputs.size(); ++i)
             {
                 ++job.statistics.booleans;
-                job.outputs[i] = job.workers.front()->difference(job.inputs[i].geometry);
+                job.outputs[i] = difference(job, i, *job.workers.front());
                 if (job.outputs[i].status != GAGeometryStatus::Success || !job.outputs[i].geometry)
                     break;
             }
@@ -190,7 +251,7 @@ public:
                 // Keep exceptions inside the team until every candidate has finished.
                 try
                 {
-                    job.outputs[i] = job.workers[worker]->difference(job.inputs[i].geometry);
+                    job.outputs[i] = difference(job, i, *job.workers[worker]);
                 }
                 catch (...)
                 {
@@ -236,6 +297,18 @@ public:
         if (!changes.empty())
         {
             checkRevision();
+            auto nextPolicy = subdivision;
+            for (std::size_t i = 0; i < changes.size(); ++i)
+            {
+                if (changes[i].bounds)
+                {
+                    auto object = job.inputs[i].object;
+                    ++object.revision;
+                    observe(nextPolicy, object, job.outputs[i].geometry, job.timeDifferences ? job.booleanMs[i] : 0, true);
+                }
+                else
+                    nextPolicy.erase(changes[i].id);
+            }
             tree.reduce(changes);
             for (std::size_t i = 0; i < changes.size(); ++i)
             {
@@ -250,18 +323,141 @@ public:
                     ++report.statistics.erased;
                 }
             }
+            subdivision = std::move(nextPolicy);
             ++version;
         }
         report.status = GASpatialStepStatus::Published;
     }
+    void observe(DeferredSubdivision& state, Object object, const GASpatialGeometry& geometry, double ms, bool used)
+    {
+        if (!partitionBackend || !policy.subdivision.enabled)
+            return;
+        const auto location = *tree.cell(object.id);
+        object.bounds = location.bounds();
+        state.observe(object, geometry->boundaryFaceCount().value_or(0), ms, used,
+                      static_cast<unsigned>(location.path.size()));
+    }
+    void publishPartition(PartitionJob& job, GASpatialSubdivisionReport& report)
+    {
+        if (!subdivision.current(job.ticket))
+        {
+            report.status = GASpatialStepStatus::Stale;
+            return;
+        }
+        if (job.result.status != GAGeometryStatus::Success || job.result.children.empty())
+            throw std::runtime_error(job.result.message.empty() ? "Partition failed" : job.result.message);
+        checkRevision();
+        const auto parent = *tree.get(job.ticket.id);
+        std::vector<OctreeChild> children;
+        for (const auto& child : job.result.children)
+        {
+            if (!child.geometry || !child.geometry->bounds() || !child.geometry->bounds()->valid())
+                throw std::runtime_error("Invalid partition child");
+            auto bounds = *child.geometry->bounds();
+            const auto domain = job.cell.child(child.octant).bounds();
+            for (int axis = 0; axis < topology::kAxisCount; ++axis)
+            {
+                bounds.min[axis] = std::max({bounds.min[axis], domain.min[axis], parent.bounds.min[axis]});
+                bounds.max[axis] = std::min({bounds.max[axis], domain.max[axis], parent.bounds.max[axis]});
+            }
+            children.push_back({child.octant, bounds});
+        }
+        // Prepare ownership and policy first; only no-throw moves/swaps follow tree.split's commit.
+        auto nextBodies = bodies;
+        auto nextPolicy = subdivision;
+        nextBodies.erase(job.ticket.id);
+        nextPolicy.erase(job.ticket.id);
+        report.children = tree.split(job.ticket.id, job.ticket.revision, children, policy.subdivision.maxObjects,
+                                     [&](std::span<const Object> objects)
+                                     {
+                                         for (std::size_t i = 0; i < objects.size(); ++i)
+                                         {
+                                             const auto& geometry = job.result.children[i].geometry;
+                                             nextBodies.emplace(objects[i].id, geometry);
+                                             auto object = objects[i];
+                                             object.bounds = job.cell.child(children[i].octant).bounds();
+                                             nextPolicy.observe(object, geometry->boundaryFaceCount().value_or(0), 0,
+                                                                false, job.ticket.depth + 1);
+                                             if (job.ticket.reason == SubdivisionReason::Prepartition)
+                                                 nextPolicy.requestPrepartition(object.id, job.ticket.targetDepth);
+                                         }
+                                     });
+        bodies.swap(nextBodies);
+        subdivision = std::move(nextPolicy);
+        ++version;
+        report.status = GASpatialStepStatus::Published;
+    }
+    void schedulePartition()
+    {
+        if (!partitionBackend || maintenance.pending())
+            return;
+        const auto ticket = subdivision.select(tree.size());
+        if (!ticket)
+            return;
+        auto job = std::make_shared<PartitionJob>();
+        job->ticket = *ticket;
+        job->cell = *tree.cell(ticket->id);
+        job->source = bodies.at(ticket->id);
+        ga::session::Operation operation;
+        operation.compute = [job, backend = partitionBackend, extent = policy.subdivision.minChildExtent]
+        {
+            job->result = backend->partition(job->source, job->cell, extent);
+        };
+        operation.complete = [this, job](const ga::session::StepCompletion& done)
+        {
+            GASpatialSubdivisionReport report;
+            report.ticket = job->ticket;
+            report.timeline = done.timeline;
+            if (done.status == ga::session::StepStatus::Cancelled)
+                report.status = GASpatialStepStatus::Cancelled;
+            else
+            {
+                try
+                {
+                    if (done.error)
+                        std::rethrow_exception(done.error);
+                    publishPartition(*job, report);
+                }
+                catch (const std::exception& error)
+                {
+                    report.message = error.what();
+                }
+                catch (...)
+                {
+                    report.message = "Partition failed";
+                }
+            }
+            report.sceneRevision = version;
+            report.completed = ga::session::StepClock::now();
+            if (subdivisionComplete)
+            {
+                inCallback = true;
+                try
+                {
+                    subdivisionComplete(report);
+                }
+                catch (...)
+                {
+                    inCallback = false;
+                    throw;
+                }
+                inCallback = false;
+            }
+        };
+        maintenance.submit(std::move(operation));
+    }
     std::shared_ptr<const IGASpatialGeometryBackend> backend;
-    const std::size_t maxWorkers;
+    const GASpatialSessionPolicy policy;
+    std::shared_ptr<const IGASpatialSubdivisionBackend> partitionBackend;
+    DeferredSubdivision subdivision;
+    GASpatialSubdivisionCompletion subdivisionComplete;
     std::thread::id owner = std::this_thread::get_id();
     bool inCallback = false;
     Octree tree;
     std::map<ObjectId, GASpatialGeometry> bodies;
     std::uint64_t version = 1;
     // Destroy/join the session before scene resources and backend.
+    ga::session::TaskQueue maintenance;
     ga::session::TaskQueue session;
 };
 GASpatialBooleanSession::GASpatialBooleanSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
@@ -280,11 +476,13 @@ ObjectId GASpatialBooleanSession::insert(GASpatialGeometry geometry)
     try
     {
         impl_->bodies.emplace(id, geometry);
+        impl_->observe(impl_->subdivision, *impl_->tree.get(id), geometry, 0, false);
     }
     catch (...)
     {
         impl_->tree.erase(id);
         impl_->bodies.erase(id);
+        impl_->subdivision.erase(id);
         throw;
     }
     ++impl_->version;
@@ -297,6 +495,7 @@ bool GASpatialBooleanSession::erase(ObjectId id)
     if (!impl_->tree.erase(id))
         return false;
     impl_->bodies.erase(id);
+    impl_->subdivision.erase(id);
     ++impl_->version;
     return true;
 }
@@ -306,6 +505,7 @@ void GASpatialBooleanSession::clear()
     impl_->checkRevision();
     impl_->tree.clear();
     impl_->bodies.clear();
+    impl_->subdivision.clear();
     ++impl_->version;
 }
 std::optional<GASpatialBody> GASpatialBooleanSession::get(ObjectId id) const
@@ -403,25 +603,68 @@ GASpatialBooleanSession::submitPreparedDifference(std::shared_ptr<const IGASpati
     };
     return impl_->session.submit(std::move(operation));
 }
+std::optional<OctreeCell> GASpatialBooleanSession::cell(ObjectId id) const
+{
+    impl_->checkOwner();
+    return impl_->tree.cell(id);
+}
+void GASpatialBooleanSession::requestPrepartition(unsigned targetDepth)
+{
+    impl_->checkOwner();
+    if (!impl_->partitionBackend)
+        throw std::logic_error("Backend does not support partitioning");
+    for (const auto id : impl_->tree.ids())
+        impl_->subdivision.requestPrepartition(id, targetDepth);
+    impl_->schedulePartition();
+}
+void GASpatialBooleanSession::setSubdivisionCompletion(GASpatialSubdivisionCompletion complete)
+{
+    impl_->checkOwner();
+    impl_->subdivisionComplete = std::move(complete);
+}
 bool GASpatialBooleanSession::poll()
 {
     impl_->checkOwner();
-    return impl_->session.poll();
+    bool changed = false;
+    if (impl_->session.betweenSteps())
+    {
+        // Maintenance can compute alongside cuts, but publishes only between foreground steps.
+        changed = impl_->maintenance.poll();
+        impl_->schedulePartition();
+        if (!changed)
+            changed = impl_->maintenance.poll();
+    }
+    changed = impl_->session.poll() || changed;
+    if (impl_->session.betweenSteps())
+    {
+        impl_->schedulePartition();
+        changed = impl_->maintenance.poll() || changed;
+    }
+    return changed;
 }
 void GASpatialBooleanSession::wait()
 {
     impl_->checkOwner();
     impl_->session.wait();
+    if (impl_->session.betweenSteps())
+        impl_->maintenance.wait();
 }
 void GASpatialBooleanSession::cancel()
 {
     impl_->checkOwner();
+    // Cancel queued depth requests; later Boolean steps may trigger fresh overload maintenance.
+    DeferredSubdivision next(impl_->policy.subdivision);
+    for (const auto& [id, geometry] : impl_->bodies)
+        impl_->observe(next, *impl_->tree.get(id), geometry, 0, false);
+    impl_->subdivision = std::move(next);
     impl_->session.cancel();
+    impl_->maintenance.cancel();
 }
 bool GASpatialBooleanSession::pending() const
 {
     impl_->checkOwner();
-    return impl_->session.pending();
+    return impl_->session.pending() || impl_->maintenance.pending() ||
+           (impl_->partitionBackend && impl_->subdivision.pending(impl_->tree.size()));
 }
 bool GASpatialBooleanSession::betweenSteps() const
 {

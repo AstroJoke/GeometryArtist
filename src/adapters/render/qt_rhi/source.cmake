@@ -1,0 +1,19 @@
+# Qt headers and implementation belong exclusively to the Qt backend.
+set(GA_QT_RHI_PUBLIC_HEADERS
+    include/GAQtRhiMeshWidget.h
+    include/GAQtMeshFrameAdapter.h
+)
+set(GA_QT_RHI_PRIVATE_HEADERS
+    src/GAMeshBatchCache.h
+)
+set(GA_QT_RHI_SOURCES
+    src/GAQtRhiMeshWidget.cpp
+    src/GAMeshBatchCache.cpp
+)
+set(GA_MESH_BATCH_TEST_SOURCES
+    tests/GAMeshBatchCacheTests.cpp
+    src/GAMeshBatchCache.cpp
+)
+set(GA_MESH_RENDER_SMOKE_SOURCES
+    tests/GAQtRhiMeshRenderTests.cpp
+)
