@@ -1,0 +1,137 @@
+#include "GARandomDemoRecipe.h"
+
+#ifdef GA_TEST_RANDOM_CGAL
+#include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialMotionAdapter.h"
+#endif
+
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace
+{
+void check(bool condition, const char* message)
+{
+    if (!condition)
+        throw std::runtime_error(message);
+}
+
+void generation()
+{
+    const auto recipe = gaRandomDemoRecipe();
+    check(recipe.stock && recipe.operand && recipe.motion.waypoints.size() == 64 &&
+              recipe.motion.policy.maximumSamples == 64 && recipe.motion.operations.empty() &&
+              recipe.motion.policy.mode == GASpatialPoseSequenceMode::IndependentPlacements,
+          "Default random recipe is incomplete");
+    // Two steps with seed 42 distinguish local from world rotation composition.
+    const auto second = recipe.motion.waypoints.at(1);
+    const auto& q = second.rotation;
+    check(std::abs(second.translation.x + .0022887779218817043) < 1e-13 &&
+              std::abs(second.translation.y + .003795070164789225) < 1e-13 &&
+              std::abs(second.translation.z - .0317237655519796) < 1e-13 &&
+              std::abs(q.x + .01164005363532812) < 1e-13 && std::abs(q.y - .01882635397859451) < 1e-13 &&
+              std::abs(q.z - .02166372484627032) < 1e-13 && std::abs(q.w - .9995202652137797) < 1e-13,
+          "Random draw order or local rotation composition changed");
+    GARandomDemoSettings settings;
+    settings.poses = GARandomDemoSettings::MaximumPoses;
+    settings.translationLimit = .1;
+    const auto bounded = gaRandomDemoRecipe(settings);
+    const auto repeated = gaRandomDemoRecipe(settings);
+    check(bounded.motion.waypoints.size() == settings.poses, "Maximum pose count truncated");
+    for (std::size_t i = 0; i < settings.poses; ++i)
+    {
+        const auto& pose = bounded.motion.waypoints[i];
+        const auto& again = repeated.motion.waypoints[i];
+        const auto t = pose.translation, u = again.translation;
+        const auto a = pose.rotation, b = again.rotation;
+        check(t.x == u.x && t.y == u.y && t.z == u.z && a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w,
+              "Same seed produced different absolute poses");
+        check(std::abs(t.x) <= settings.translationLimit && std::abs(t.y) <= settings.translationLimit &&
+                  std::abs(t.z) <= settings.translationLimit, "Random walk escaped bounds");
+        check(std::abs(a.x*a.x + a.y*a.y + a.z*a.z + a.w*a.w - 1) < 1e-12, "Quaternion drift");
+    }
+    ++settings.seed;
+    settings.poses = 1;
+    check(gaRandomDemoRecipe(settings).motion.waypoints.front().translation.x !=
+              bounded.motion.waypoints.front().translation.x, "Seed ignored");
+    settings.translationStep = settings.rotationDegrees = 0;
+    const auto stationary = gaRandomDemoRecipe(settings).motion.waypoints.front();
+    check(stationary.translation.x == 0 && stationary.translation.y == 0 && stationary.translation.z == 0 &&
+              stationary.rotation.x == 0 && stationary.rotation.y == 0 && stationary.rotation.z == 0 &&
+              stationary.rotation.w == 1, "Zero steps changed pose");
+}
+
+void invalid(GARandomDemoSettings settings)
+{
+    try
+    {
+        (void)gaRandomDemoRecipe(settings);
+    }
+    catch (const std::invalid_argument&)
+    {
+        return;
+    }
+    throw std::runtime_error("Invalid random settings accepted");
+}
+
+#ifdef GA_TEST_RANDOM_CGAL
+void cuts()
+{
+    GARandomDemoSettings settings;
+    settings.poses = 3;
+    auto recipe = gaRandomDemoRecipe(settings);
+    GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
+                                    std::make_shared<GACgalSpatialMotionAdapter>());
+    const auto drain = [&]
+    {
+        while (preview.pending())
+        {
+            preview.poll();
+            preview.wait();
+        }
+        check(preview.error().empty(), "Random recipe failed in preview");
+    };
+    check(preview.load(recipe.stock), "Cannot load generated stock");
+    drain();
+    check(preview.subdivide(recipe.settings.partitionDepth), "Cannot prepartition generated stock");
+    drain();
+    check(preview.runPoses(recipe.operand, std::move(recipe.motion)), "Cannot submit random poses");
+    drain();
+    const auto state = preview.poseState();
+    check(state.status == GASpatialPreviewPoseStatus::Completed && state.report && state.published == settings.poses &&
+              state.report->publishedOperations.placements == settings.poses &&
+              state.report->publishedOperations.convexTranslations == 0 && state.report->totals.booleans > 0,
+          "Generated poses did not execute as independent CGAL differences");
+}
+#endif
+} // namespace
+
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
+{
+    try
+    {
+#ifdef GA_TEST_RANDOM_CGAL
+        if (argc == 2 && std::string_view(argv[1]) == "--cuts")
+        {
+            cuts();
+            return 0;
+        }
+#endif
+        generation();
+        invalid({.poses = 0});
+        invalid({.poses = GARandomDemoSettings::MaximumPoses + 1});
+        invalid({.partitionDepth = 4});
+        invalid({.translationStep = -1});
+        invalid({.translationLimit = 0});
+        invalid({.rotationDegrees = std::numeric_limits<double>::quiet_NaN()});
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}
