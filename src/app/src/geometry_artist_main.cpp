@@ -13,6 +13,9 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GABunnyDemoController.h"
+#include "GADemoReplay.h"
+#include "GADemoReplayAssembly.h"
+#include "GADemoReplayWorkflow.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
@@ -116,11 +119,14 @@ public:
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<GASpatialPreviewSession> preview;
+    GADemoReplayAssembly replayAssembly;
+    GADemoReplayWorkflow replayWorkflow{replayAssembly.policy<IGADemoReplayCodec>()};
+    std::unique_ptr<GACuttingDemoController> replayDemo;
     std::unique_ptr<GARandomDemoController> randomDemo;
     std::unique_ptr<GABunnyDemoController> bunnyDemo;
     std::unique_ptr<GASphereDemoController> sphereDemo;
     // Controllers own their report for the lifetime of the window.
-    const GADemoRunReport* lastDemoReport = nullptr;
+    const IGADemoRun* lastDemo = nullptr;
     GAOrbitCamera camera;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
@@ -153,9 +159,11 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->replayDemo.reset();
     impl_->randomDemo.reset();
     impl_->bunnyDemo.reset();
     impl_->sphereDemo.reset();
+    impl_->replayAssembly.shutdown();
     impl_->preview.reset(); // Join workers while the queued-event receiver is still alive.
 #endif
 #ifdef GA_APP_MESH_IMPORT
@@ -212,6 +220,9 @@ void geomart::GeometryArtistMain::treatGUI()
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
         std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, wakeup,
         std::make_shared<GACgalSpatialMotionAdapter>());
+    if (!impl_->replayAssembly.init())
+        throw std::runtime_error("Cannot initialize the demo replay assembly");
+    impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview);
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, std::move(wakeup));
     impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview);
     impl_->sphereDemo = std::make_unique<GASphereDemoController>(*impl_->preview);
@@ -251,8 +262,8 @@ void geomart::GeometryArtistMain::treatAction()
     connect(demoReport, &QAction::triggered, this,
             [this]
             {
-                if (spatialPreviewPending() || !impl_->lastDemoReport ||
-                    !gaDemoReportTerminal(impl_->lastDemoReport->status))
+                if (spatialPreviewPending() || !impl_->lastDemo ||
+                    !gaDemoReportTerminal(impl_->lastDemo->report().status))
                 {
                     statusBar()->showMessage(tr("Finish or stop a demo before exporting its summary."));
                     return;
@@ -481,7 +492,9 @@ void geomart::GeometryArtistMain::treatAction()
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
-                if (impl_->bunnyDemo->active())
+                if (impl_->replayDemo->active())
+                    impl_->replayDemo->cancel();
+                else if (impl_->bunnyDemo->active())
                     impl_->bunnyDemo->cancel();
                 else if (impl_->randomDemo->active())
                     impl_->randomDemo->cancel();
@@ -728,6 +741,17 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
         }
         if (!impl_->preview->pending())
             impl_->fitNextPublication = false;
+        if (impl_->replayDemo->active())
+        {
+            impl_->replayDemo->advance();
+            if (impl_->replayDemo->cutting())
+                impl_->poseProgress->show();
+            if (!impl_->replayDemo->error().empty())
+            {
+                statusBar()->showMessage(QString::fromStdString(impl_->replayDemo->error()));
+                return;
+            }
+        }
         const bool bunnyWasPlanning = impl_->bunnyDemo->planning();
         const bool bunnyWasActive = impl_->bunnyDemo->active();
         impl_->bunnyDemo->advance();
@@ -787,7 +811,7 @@ bool geomart::GeometryArtistMain::runRandomDemo(GARandomDemoSettings settings)
         return false;
     }
     impl_->fitNextPublication = true;
-    impl_->lastDemoReport = &impl_->randomDemo->report();
+    impl_->lastDemo = impl_->randomDemo.get();
     impl_->poseProgress->hide();
     return true;
 }
@@ -815,9 +839,60 @@ bool geomart::GeometryArtistMain::replayRandomDemo(const QString& path)
         return false;
     }
     impl_->fitNextPublication = true;
-    impl_->lastDemoReport = &impl_->randomDemo->report();
+    impl_->lastDemo = impl_->randomDemo.get();
     impl_->poseProgress->hide();
     return true;
+}
+
+bool geomart::GeometryArtistMain::runDemoReplay(const QString& path)
+{
+    if (path.isEmpty() || spatialPreviewPending())
+        return false;
+    QFile file(path);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
+    {
+        statusBar()->showMessage(tr("Cannot open demo replay file."));
+        return false;
+    }
+    const auto bytes = file.read(GAMaximumDemoReplayBytes + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() > qint64(GAMaximumDemoReplayBytes))
+    {
+        statusBar()->showMessage(tr("Cannot read demo replay within the file size limit."));
+        return false;
+    }
+    if (!impl_->replayWorkflow.start({bytes.constData(), static_cast<std::size_t>(bytes.size())}, *impl_->replayDemo))
+    {
+        statusBar()->showMessage(QString::fromStdString(impl_->replayDemo->error()));
+        return false;
+    }
+    impl_->lastDemo = impl_->replayDemo.get();
+    impl_->fitNextPublication = true;
+    impl_->poseProgress->hide();
+    return true;
+}
+
+bool geomart::GeometryArtistMain::exportDemoReplay(const QString& path)
+{
+    if (path.isEmpty() || spatialPreviewPending())
+        return false;
+    if (!impl_->lastDemo)
+        return false;
+    try
+    {
+        const auto bytes = QByteArray::fromStdString(impl_->replayWorkflow.save(*impl_->lastDemo));
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        {
+            statusBar()->showMessage(tr("Demo replay save failed: %1").arg(file.errorString()));
+            return false;
+        }
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
 }
 
 bool geomart::GeometryArtistMain::exportRandomReplay(const QString& path)
@@ -862,7 +937,7 @@ bool geomart::GeometryArtistMain::runBunnyDemo(GABunnyRunSettings settings)
             statusBar()->showMessage(QString::fromStdString(impl_->bunnyDemo->error()));
             return false;
         }
-        impl_->lastDemoReport = &impl_->bunnyDemo->report();
+        impl_->lastDemo = impl_->bunnyDemo.get();
         impl_->poseProgress->hide();
         statusBar()->showMessage(tr("Planning Bunny cuts in the background..."));
         return true;
@@ -884,7 +959,7 @@ bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partiti
         return false;
     }
     impl_->fitNextPublication = true;
-    impl_->lastDemoReport = &impl_->sphereDemo->report();
+    impl_->lastDemo = impl_->sphereDemo.get();
     impl_->poseProgress->hide();
     statusBar()->showMessage(tr("Preparing Sphere stock and partitions..."));
     return true;
@@ -961,7 +1036,7 @@ void writeReport(const QString& path, const std::string& text)
 
 bool geomart::GeometryArtistMain::exportDemoReport(const QString& path)
 {
-    const auto* report = impl_->lastDemoReport;
+    const auto* report = impl_->lastDemo ? &impl_->lastDemo->report() : nullptr;
     if (path.isEmpty() || spatialPreviewPending() || !report || !gaDemoReportTerminal(report->status))
         return false;
     try
@@ -1080,7 +1155,7 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
     return impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
-           impl_->randomDemo->active();
+           impl_->randomDemo->active() || impl_->replayDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
 {

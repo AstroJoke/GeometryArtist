@@ -1,4 +1,5 @@
 #pragma once
+#include "IGADemoRun.h"
 #include "GADemoRunReport.h"
 #include "GASpatialPreviewSession.h"
 
@@ -13,7 +14,7 @@ struct GACuttingDemoRecipe
 };
 
 // The owner polls the preview and then advances the demo after pending work drains.
-class GACuttingDemoController
+class GACuttingDemoController : public IGADemoRun
 {
 public:
     static constexpr unsigned MaximumPartitionDepth = 3;
@@ -24,7 +25,8 @@ public:
     GACuttingDemoController(const GACuttingDemoController&) = delete;
     GACuttingDemoController& operator=(const GACuttingDemoController&) = delete;
     bool start(const std::function<GACuttingDemoRecipe()>& makeRecipe);
-    const GADemoRunReport& report() const noexcept
+    const GACuttingDemoRecipe* acceptedRecipe() const noexcept override { return accepted_.get(); }
+    const GADemoRunReport& report() const noexcept override
     {
         return recorder_.report();
     }
@@ -50,4 +52,5 @@ private:
     Phase phase_ = Phase::Idle;
     std::string error_;
     GADemoRunRecorder recorder_;
+    std::unique_ptr<const GACuttingDemoRecipe> accepted_;
 };

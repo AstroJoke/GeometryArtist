@@ -16,12 +16,14 @@ bool GACuttingDemoController::start(const std::function<GACuttingDemoRecipe()>& 
             error_ = "Invalid cutting demo recipe";
             return false;
         }
+        auto accepted = std::make_unique<const GACuttingDemoRecipe>(recipe);
         const auto loading = GADemoRunRecorder::Clock::now();
         if (!preview_.load(recipe.stock))
         {
             error_ = "Cutting demo stock load rejected";
             return false;
         }
+        accepted_ = std::move(accepted);
         recorder_.start(std::move(recipe.metadata), GADemoRunStage::Recipe, begun);
         recorder_.enter(GADemoRunStage::Loading, loading);
         recipe_ = std::move(recipe);

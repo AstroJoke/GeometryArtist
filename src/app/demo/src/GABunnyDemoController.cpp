@@ -81,6 +81,8 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
                                           {"non_cutting_turns", std::uint64_t(job->statistics.nonCuttingTurns)},
                                           {"protection_radius", job->statistics.protectionRadius},
                                           {"worker_planning_ms", job->statistics.planningMilliseconds}});
+            auto accepted = std::make_unique<const GACuttingDemoRecipe>(
+                GACuttingDemoRecipe{job->stock, job->operand, job->motion, partitionDepth_, recorder_.report().metadata});
             const auto loading = GADemoRunRecorder::Clock::now();
             if (!preview_.load(job->stock))
             {
@@ -88,6 +90,7 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
                 recorder_.finish(GADemoRunStatus::Failed, error_);
                 return;
             }
+            accepted_ = std::move(accepted);
             statistics_ = job->statistics;
             recipe_ = std::move(*job);
             recorder_.enter(GADemoRunStage::Loading, loading);
@@ -107,6 +110,7 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
     if (!planning_.submit(std::move(operation)))
         return false;
     recorder_.start(std::move(metadata), GADemoRunStage::Planning, begun);
+    accepted_.reset();
     partitionDepth_ = settings.partitionDepth;
     statistics_ = {};
     error_.clear();

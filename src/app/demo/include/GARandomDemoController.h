@@ -1,10 +1,11 @@
 #pragma once
+#include "IGADemoRun.h"
 #include "GARandomDemoRecipe.h"
 #include "GACuttingDemoController.h"
 
 #include <optional>
 
-class GARandomDemoController
+class GARandomDemoController : public IGADemoRun
 {
 public:
     explicit GARandomDemoController(GASpatialPreviewSession& preview)
@@ -18,7 +19,8 @@ public:
         return lastAccepted_.has_value();
     }
     std::string replayText() const;
-    const GADemoRunReport& report() const noexcept
+    const GACuttingDemoRecipe* acceptedRecipe() const noexcept override { return execution_.acceptedRecipe(); }
+    const GADemoRunReport& report() const noexcept override
     {
         return execution_.report();
     }

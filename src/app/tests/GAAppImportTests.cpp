@@ -3,6 +3,7 @@
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
 #include "GARandomDemoRecipe.h"
+#include "GADemoReplay.h"
 #include <limits>
 #include <optional>
 #include <QCheckBox>
@@ -118,6 +119,14 @@ void checkDemoReport(const QString& directory)
     check(window.runRandomDemo({.seed = 123, .poses = 2}), "Random demo rejected");
     check(!window.exportDemoReport(path) && readDemoFile(path) == "keep", "Busy export replaced file");
     finishPreview(window);
+    const auto replay = directory + "/random.gademo";
+    check(window.exportDemoReplay(replay), "Random input unavailable to shared replay");
+    const auto randomInput = gaReadDemoReplay(readDemoFile(replay).toStdString());
+    check(randomInput.metadata.scenario == "random" && randomInput.motion.waypoints.size() == 2,
+          "Non-random input exported");
+    check(window.runDemoReplay(replay) && !window.runDemoReplay(replay), "Generic replay or busy guard failed");
+    finishPreview(window);
+    check(window.publishedPoseCount() == 2, "Saved random input failed to replay");
     check(!window.runSphereDemo(0, 0) && window.exportDemoReport(path), "Rejected demo changed report selection");
     const auto json = QJsonDocument::fromJson(readDemoFile(path)).object();
     check(json.value("kind") == "cutting_demo" && json.value("schema_version").toInt() == 1 &&
@@ -161,6 +170,10 @@ void checkDemoReport(const QString& directory)
     stop->trigger();
     finishPreview(window);
     check(window.exportDemoReport(path), "Cancelled Sphere report unavailable");
+    check(window.exportDemoReplay(replay), "Cancelled Sphere lost its complete input");
+    const auto sphereInput = gaReadDemoReplay(readDemoFile(replay).toStdString());
+    check(sphereInput.metadata.scenario == "sphere" && sphereInput.motion.waypoints.size() == 32,
+          "Wrong Sphere snapshot");
     const auto sphere = QJsonDocument::fromJson(readDemoFile(path)).object();
     check(sphere.value("scenario") == "sphere" && sphere.value("status") == "cancelled" &&
               sphere.value("pose_report").isNull(), "Cancelled setup borrowed the preceding random cuts");
@@ -370,6 +383,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
               !window.subdividePreview(), "Concurrent edit during Bunny planning");
     stop->trigger();
     finishPreview(window);
+    check(!window.exportDemoReplay(directory + "/cancelled.gademo"), "Cancelled planning exported an input");
     check(window.displayedMeshCount() == 0 && window.publishedPoseCount() == 0, "Stopped planning replaced stock");
 
     const auto prefix = [&](GABunnyRunSettings settings)
@@ -399,6 +413,11 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
                   demo.value("pose_report").toObject() == json &&
                   demo.value("planning_statistics").toObject().value("target_faces").toInt() > 0,
               "Bunny summary lost planning statistics or published cuts");
+        const auto replay = directory + "/bunny.gademo";
+        check(window.exportDemoReplay(replay), "Bunny plan unavailable to shared replay");
+        const auto bunny = gaReadDemoReplay(readDemoFile(replay).toStdString());
+        check(bunny.metadata.scenario == "bunny" && bunny.motion.operations.size() == std::size_t(json.value("planned").toInt()),
+              "Stopped Bunny replay lost the unexecuted suffix");
         return json.value("planned").toInt();
     };
     const int coarse = prefix({0, 1, true, true, 90});

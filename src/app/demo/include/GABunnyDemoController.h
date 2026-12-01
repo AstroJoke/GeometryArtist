@@ -1,5 +1,6 @@
 #pragma once
-#include "GADemoRunReport.h"
+#include "IGADemoRun.h"
+#include "GACuttingDemoController.h"
 
 #include "GAMeshCarvingRecipe.h"
 #include "GATaskQueue.h"
@@ -13,7 +14,7 @@ struct GABunnyDemoSettings
 
 // The preview owner polls the preview and then advances the controller on each wakeup.
 // Keep the preview alive through controller destruction.
-class GABunnyDemoController
+class GABunnyDemoController : public IGADemoRun
 {
 public:
     explicit GABunnyDemoController(GASpatialPreviewSession& preview, ga::session::Wakeup wakeup = {});
@@ -22,7 +23,8 @@ public:
     GABunnyDemoController& operator=(const GABunnyDemoController&) = delete;
 
     bool start(std::filesystem::path target, GABunnyDemoSettings settings = {});
-    const GADemoRunReport& report() const noexcept
+    const GACuttingDemoRecipe* acceptedRecipe() const noexcept override { return accepted_.get(); }
+    const GADemoRunReport& report() const noexcept override
     {
         return recorder_.report();
     }
@@ -45,6 +47,7 @@ private:
     GAMeshCarvingStatistics statistics_;
     std::string error_;
     GADemoRunRecorder recorder_;
+    std::unique_ptr<const GACuttingDemoRecipe> accepted_;
     std::stop_source cancellation_;
     ga::session::TaskQueue planning_;
 };

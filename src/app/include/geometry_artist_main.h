@@ -50,6 +50,8 @@ public Q_SLOTS:
 public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
+    [[nodiscard]] bool runDemoReplay(const QString& path);
+    [[nodiscard]] bool exportDemoReplay(const QString& path);
     [[nodiscard]] bool exportDemoReport(const QString& path);
     [[nodiscard]] bool exportPoseReport(const QString& path);
     [[nodiscard]] bool runRandomDemo(GARandomDemoSettings settings = {});

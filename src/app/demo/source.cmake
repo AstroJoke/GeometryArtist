@@ -1,5 +1,7 @@
-set(GA_CUTTING_DEMO_HEADERS include/GACuttingDemoController.h include/GADemoRunReport.h include/GADemoReplay.h)
-set(GA_CUTTING_DEMO_SOURCES src/GACuttingDemoController.cpp src/GADemoRunReport.cpp src/GADemoReplay.cpp)
+set(GA_CUTTING_DEMO_HEADERS include/GACuttingDemoController.h include/GADemoRunReport.h include/GADemoReplay.h
+    include/IGADemoRun.h include/IGADemoReplayCodec.h include/GADemoReplayAssembly.h include/GADemoReplayWorkflow.h)
+set(GA_CUTTING_DEMO_SOURCES src/GACuttingDemoController.cpp src/GADemoRunReport.cpp src/GADemoReplay.cpp
+    src/GADemoReplayAssembly.cpp src/GADemoReplayWorkflow.cpp)
 set(GA_DEMO_REPLAY_TEST_SOURCES tests/GADemoReplayTests.cpp)
 set(GA_DEMO_RUN_REPORT_TEST_SOURCES tests/GADemoRunReportTests.cpp)
 
@@ -14,3 +16,5 @@ set(GA_BUNNY_DEMO_TEST_SOURCES tests/GABunnyDemoTests.cpp)
 set(GA_RANDOM_DEMO_HEADERS include/GARandomDemoSettings.h include/GARandomDemoRecipe.h include/GARandomDemoController.h)
 set(GA_RANDOM_DEMO_SOURCES src/GARandomDemoRecipe.cpp src/GARandomDemoController.cpp)
 set(GA_RANDOM_DEMO_TEST_SOURCES tests/GARandomDemoTests.cpp)
+
+set(GA_DEMO_REPLAY_WORKFLOW_TEST_SOURCES tests/GADemoReplayWorkflowTests.cpp)

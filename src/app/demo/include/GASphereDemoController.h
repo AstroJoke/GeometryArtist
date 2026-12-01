@@ -1,7 +1,8 @@
 #pragma once
+#include "IGADemoRun.h"
 #include "GASphereDemoRecipe.h"
 
-class GASphereDemoController
+class GASphereDemoController : public IGADemoRun
 {
 public:
     explicit GASphereDemoController(GASpatialPreviewSession& preview)
@@ -9,7 +10,8 @@ public:
     {
     }
     bool start(GASphereDemoSettings settings = {});
-    const GADemoRunReport& report() const noexcept
+    const GACuttingDemoRecipe* acceptedRecipe() const noexcept override { return execution_.acceptedRecipe(); }
+    const GADemoRunReport& report() const noexcept override
     {
         return execution_.report();
     }
