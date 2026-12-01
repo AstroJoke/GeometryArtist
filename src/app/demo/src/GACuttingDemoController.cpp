@@ -1,7 +1,86 @@
 #include "GACuttingDemoController.h"
 
 #include <exception>
+#include <stdexcept>
 #include <utility>
+
+namespace
+{
+void validate(const GACuttingDemoRecipe& recipe)
+{
+    if (!recipe.stock || !recipe.operand || recipe.partitionDepth > GACuttingDemoController::MaximumPartitionDepth)
+        throw std::invalid_argument("Invalid cutting demo recipe");
+}
+}
+
+GACuttingDemoController::~GACuttingDemoController()
+{
+    cancellation_.request_stop();
+    preparation_.cancel();
+}
+
+bool GACuttingDemoController::startBackground(std::function<GACuttingDemoRecipe(std::stop_token)> factory,
+                                             GADemoRunMetadata metadata)
+{
+    if (active() || preview_.pending() || !factory)
+        return false;
+    struct Job
+    {
+        GACuttingDemoRecipe recipe;
+        std::unique_ptr<const GACuttingDemoRecipe> snapshot;
+    };
+    auto job = std::make_shared<Job>();
+    cancellation_ = std::stop_source{};
+    ga::session::Operation operation;
+    operation.compute = [job, factory = std::move(factory), token = cancellation_.get_token()]
+    {
+        job->recipe = factory(token);
+        if (!token.stop_requested())
+        {
+            validate(job->recipe);
+            job->snapshot = std::make_unique<const GACuttingDemoRecipe>(job->recipe);
+        }
+    };
+    operation.complete = [this, job](const ga::session::StepCompletion& done)
+    {
+        if (phase_ != Phase::Preparing)
+            return;
+        try
+        {
+            if (done.error)
+                std::rethrow_exception(done.error);
+            if (done.status != ga::session::StepStatus::Published || !job->snapshot)
+                throw std::runtime_error("Demo preparation did not complete");
+            recorder_.metadata(std::move(job->recipe.metadata));
+            const auto loading = GADemoRunRecorder::Clock::now();
+            if (!preview_.load(job->recipe.stock))
+                throw std::runtime_error("Prepared demo stock load rejected");
+            accepted_ = std::move(job->snapshot);
+            recipe_ = std::move(job->recipe);
+            phase_ = Phase::Loading;
+            recorder_.enter(GADemoRunStage::Loading, loading);
+            return;
+        }
+        catch (const std::exception& error)
+        {
+            error_ = error.what();
+        }
+        catch (...)
+        {
+            error_ = "Unknown demo preparation failure";
+        }
+        phase_ = Phase::Idle;
+        recorder_.finish(GADemoRunStatus::Failed, error_);
+    };
+    const auto begun = GADemoRunRecorder::Clock::now();
+    if (!preparation_.submit(std::move(operation)))
+        return false;
+    recorder_.start(std::move(metadata), GADemoRunStage::Recipe, begun);
+    accepted_.reset();
+    error_.clear();
+    phase_ = Phase::Preparing;
+    return true;
+}
 
 bool GACuttingDemoController::start(const std::function<GACuttingDemoRecipe()>& makeRecipe)
 {
@@ -11,11 +90,7 @@ bool GACuttingDemoController::start(const std::function<GACuttingDemoRecipe()>& 
     try
     {
         auto recipe = makeRecipe();
-        if (!recipe.stock || !recipe.operand || recipe.partitionDepth > MaximumPartitionDepth)
-        {
-            error_ = "Invalid cutting demo recipe";
-            return false;
-        }
+        validate(recipe);
         auto accepted = std::make_unique<const GACuttingDemoRecipe>(recipe);
         const auto loading = GADemoRunRecorder::Clock::now();
         if (!preview_.load(recipe.stock))
@@ -39,9 +114,11 @@ bool GACuttingDemoController::start(const std::function<GACuttingDemoRecipe()>& 
 }
 void GACuttingDemoController::advance()
 {
-    if (!active() || preview_.pending())
+    preparation_.poll();
+    if (!active() || phase_ == Phase::Preparing || preparation_.pending() || preview_.pending())
         return;
-    error_ = preview_.error();
+    if (phase_ != Phase::Cancelling)
+        error_ = preview_.error();
     if (error_.empty() && phase_ == Phase::Loading && recipe_.partitionDepth)
     {
         if (preview_.subdivide(recipe_.partitionDepth))
@@ -76,5 +153,7 @@ void GACuttingDemoController::cancel()
     if (!active())
         return;
     phase_ = Phase::Cancelling;
+    cancellation_.request_stop();
+    preparation_.cancel();
     preview_.cancel();
 }

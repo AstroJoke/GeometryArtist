@@ -9,7 +9,7 @@ public:
     void shutdown() noexcept override;
     bool isInitialized() const noexcept override;
     std::string encode(const GACuttingDemoRecipe& recipe) const override;
-    GACuttingDemoRecipe decode(std::string_view text) const override;
+    GACuttingDemoRecipe decode(std::string_view text, std::stop_token token = {}) const override;
 
 private:
     bool initialized_ = false;

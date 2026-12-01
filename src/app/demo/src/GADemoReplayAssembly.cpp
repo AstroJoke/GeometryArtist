@@ -26,9 +26,9 @@ std::string GADemoReplayAssembly::encode(const GACuttingDemoRecipe& recipe) cons
     return gaDemoReplay(recipe);
 }
 
-GACuttingDemoRecipe GADemoReplayAssembly::decode(std::string_view text) const
+GACuttingDemoRecipe GADemoReplayAssembly::decode(std::string_view text, std::stop_token token) const
 {
     if (!initialized_)
         throw std::logic_error("Replay assembly is not initialized");
-    return gaReadDemoReplay(text);
+    return gaReadDemoReplay(text, token);
 }

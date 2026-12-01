@@ -1,4 +1,5 @@
 #include "GADemoReplay.h"
+#include "GADemoReplayInput.h"
 
 #include "GAMeshDataObject.h"
 
@@ -15,6 +16,7 @@
 namespace
 {
 using namespace ga::coordinates;
+using ga::demo::checkReplayCancelled;
 constexpr std::size_t MaximumVertices = 4096, MaximumIndices = 65536, MaximumFields = 128, MaximumString = 4096;
 constexpr std::size_t Dimensions = 3, TriangleSize = 3, MaximumSamples = 1'000'000;
 constexpr unsigned SchemaVersion = 1;
@@ -104,7 +106,7 @@ void writeMesh(std::ostream& out, const std::shared_ptr<const GADataObject>& dat
         out << v.indices[i] << (i % TriangleSize == TriangleSize - 1 ? '\n' : ' ');
     }
 }
-std::shared_ptr<const GADataObject> readMesh(std::istream& in)
+std::shared_ptr<const GADataObject> readMesh(std::istream& in, std::stop_token token)
 {
     const auto vertices = integer<std::size_t>(in), indices = integer<std::size_t>(in);
     require(vertices > 0 && vertices <= MaximumVertices && indices > 0 && indices <= MaximumIndices &&
@@ -114,10 +116,12 @@ std::shared_ptr<const GADataObject> readMesh(std::istream& in)
     std::vector<std::uint32_t> faces(indices);
     for (auto& p : points)
     {
+        checkReplayCancelled(token);
         p = number(in);
     }
     for (auto& f : faces)
     {
+        checkReplayCancelled(token);
         f = integer<std::uint32_t>(in);
         require(f < vertices, "Invalid replay index");
     }
@@ -224,8 +228,9 @@ std::string gaDemoReplay(const GACuttingDemoRecipe& recipe)
     require(result.size() <= GAMaximumDemoReplayBytes, "Demo replay exceeds byte budget");
     return result;
 }
-GACuttingDemoRecipe gaReadDemoReplay(std::string_view text)
+GACuttingDemoRecipe gaReadDemoReplay(std::string_view text, std::stop_token token)
 {
+    checkReplayCancelled(token);
     require(!text.empty() && text.size() <= GAMaximumDemoReplayBytes, "Demo replay exceeds byte budget");
     std::istringstream in{std::string(text)};
     in.imbue(std::locale::classic());
@@ -241,6 +246,7 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text)
     require(fields <= MaximumFields, "Too many metadata fields");
     for (std::size_t i = 0; i < fields; ++i)
     {
+        checkReplayCancelled(token);
         auto key = quoted(in);
         require(!key.empty(), "Empty metadata key");
         std::string tag;
@@ -263,9 +269,9 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text)
         require(recipe.metadata.parameters.emplace(std::move(key), std::move(value)).second, "Duplicate metadata key");
     }
     expect(in, "STOCK");
-    recipe.stock = readMesh(in);
+    recipe.stock = readMesh(in, token);
     expect(in, "TOOL");
-    recipe.operand = readMesh(in);
+    recipe.operand = readMesh(in, token);
     std::string mode;
     require(bool(in >> std::setw(16) >> mode) && (mode == "PLACEMENTS" || mode == "OPERATIONS"), "Invalid replay mode");
     const auto count = integer<std::size_t>(in);
@@ -280,6 +286,7 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text)
         m.waypoints.reserve(count);
         for (std::size_t i = 0; i < count; ++i)
         {
+            checkReplayCancelled(token);
             m.waypoints.push_back(readPose(in));
         }
     }
@@ -289,6 +296,7 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text)
         m.operations.reserve(count);
         for (std::size_t i = 0; i < count; ++i)
         {
+            checkReplayCancelled(token);
             std::string tag;
             require(bool(in >> std::setw(2) >> tag) && (tag == "P" || tag == "T"), "Invalid operation tag");
             GASpatialPoseOperation op;

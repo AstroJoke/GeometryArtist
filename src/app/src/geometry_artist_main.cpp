@@ -13,7 +13,6 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GABunnyDemoController.h"
-#include "GADemoReplay.h"
 #include "GADemoReplayAssembly.h"
 #include "GADemoReplayWorkflow.h"
 #include "GACgalSpatialGeometryAdapter.h"
@@ -222,7 +221,7 @@ void geomart::GeometryArtistMain::treatGUI()
         std::make_shared<GACgalSpatialMotionAdapter>());
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
-    impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview);
+    impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, std::move(wakeup));
     impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview);
     impl_->sphereDemo = std::make_unique<GASphereDemoController>(*impl_->preview);
@@ -771,7 +770,10 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             impl_->fitNextPublication = false;
         if (impl_->replayDemo->active())
         {
+            const bool wasLoading = impl_->replayDemo->loading();
             impl_->replayDemo->advance();
+            if (!wasLoading && impl_->replayDemo->loading())
+                impl_->fitNextPublication = true;
             if (impl_->replayDemo->cutting())
                 impl_->poseProgress->show();
             if (!impl_->replayDemo->error().empty())
@@ -876,26 +878,12 @@ bool geomart::GeometryArtistMain::runDemoReplay(const QString& path)
 {
     if (path.isEmpty() || spatialPreviewPending())
         return false;
-    QFile file(path);
-    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
-    {
-        statusBar()->showMessage(tr("Cannot open demo replay file."));
+    if (!impl_->replayWorkflow.startFile(QFileInfo(path).filesystemFilePath(), *impl_->replayDemo))
         return false;
-    }
-    const auto bytes = file.read(GAMaximumDemoReplayBytes + 1);
-    if (file.error() != QFileDevice::NoError || bytes.size() > qint64(GAMaximumDemoReplayBytes))
-    {
-        statusBar()->showMessage(tr("Cannot read demo replay within the file size limit."));
-        return false;
-    }
-    if (!impl_->replayWorkflow.start({bytes.constData(), static_cast<std::size_t>(bytes.size())}, *impl_->replayDemo))
-    {
-        statusBar()->showMessage(QString::fromStdString(impl_->replayDemo->error()));
-        return false;
-    }
     impl_->lastDemo = impl_->replayDemo.get();
-    impl_->fitNextPublication = true;
+    impl_->fitNextPublication = false;
     impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Loading demo replay in the background..."));
     return true;
 }
 

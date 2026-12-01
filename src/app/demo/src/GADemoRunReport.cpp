@@ -99,6 +99,11 @@ bool gaDemoReportTerminal(GADemoRunStatus status) noexcept
            status == GADemoRunStatus::Failed;
 }
 
+void GADemoRunRecorder::metadata(GADemoRunMetadata metadata)
+{
+    if (report_.status == GADemoRunStatus::Running)
+        report_.metadata = std::move(metadata);
+}
 void GADemoRunRecorder::start(GADemoRunMetadata metadata, GADemoRunStage stage, Clock::time_point now)
 {
     if (static_cast<std::size_t>(stage) >= static_cast<std::size_t>(GADemoRunStage::Count))

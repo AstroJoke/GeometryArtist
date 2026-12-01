@@ -1,7 +1,7 @@
 include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
 add_library(gaCuttingDemo STATIC ${GA_CUTTING_DEMO_HEADERS} ${GA_CUTTING_DEMO_SOURCES})
 target_include_directories(gaCuttingDemo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(gaCuttingDemo PUBLIC GeometryArtist::Foundation GeometryArtist::WorkbenchSpatialDisplay
+target_link_libraries(gaCuttingDemo PUBLIC GeometryArtist::Foundation GeometryArtist::WorkbenchSpatialDisplay GeometryArtist::OperationSessionCore
     PRIVATE GeometryArtist::DataCore GeometryArtist::CoordinateCore)
 target_compile_features(gaCuttingDemo PUBLIC cxx_std_20)
 set_target_properties(gaCuttingDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -93,4 +93,12 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ga.app.replay_workflow COMMAND gaDemoReplayWorkflowTests)
     set_tests_properties(ga.app.replay_workflow PROPERTIES TIMEOUT 120)
+endif()
+
+if(BUILD_TESTING AND TARGET gaCgalSpatialMotion)
+    add_executable(gaDemoPreparationTests ${GA_DEMO_PREPARATION_TEST_SOURCES})
+    target_include_directories(gaDemoPreparationTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_link_libraries(gaDemoPreparationTests PRIVATE gaSphereDemo GeometryArtist::CgalSpatialGeometry GeometryArtist::CgalSpatialMotion)
+    add_test(NAME ga.app.demo_preparation COMMAND gaDemoPreparationTests)
+    set_tests_properties(ga.app.demo_preparation PROPERTIES TIMEOUT 60)
 endif()

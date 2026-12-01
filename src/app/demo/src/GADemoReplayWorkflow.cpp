@@ -1,4 +1,6 @@
 #include "GADemoReplayWorkflow.h"
+#include "GADemoReplay.h"
+#include "GADemoReplayInput.h"
 
 #include <stdexcept>
 
@@ -18,4 +20,15 @@ bool GADemoReplayWorkflow::start(std::string_view text, GACuttingDemoController&
         recipe.metadata.parameters["replayed"] = true;
         return recipe;
     });
+}
+
+bool GADemoReplayWorkflow::startFile(std::filesystem::path path, GACuttingDemoController& execution) const
+{
+    return execution.startBackground([&codec = codec_, path = std::move(path)](std::stop_token token)
+    {
+        const auto text = ga::demo::readReplayText(path, GAMaximumDemoReplayBytes, token);
+        auto recipe = codec.decode(text, token);
+        recipe.metadata.parameters["replayed"] = true;
+        return recipe;
+    }, {"replay", {{"replayed", true}}});
 }

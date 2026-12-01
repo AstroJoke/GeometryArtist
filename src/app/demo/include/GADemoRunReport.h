@@ -45,6 +45,7 @@ class GADemoRunRecorder
 public:
     using Clock = ga::session::StepClock;
     void start(GADemoRunMetadata metadata, GADemoRunStage stage, Clock::time_point now = Clock::now());
+    void metadata(GADemoRunMetadata metadata);
     void enter(GADemoRunStage stage, Clock::time_point now = Clock::now());
     void finish(GADemoRunStatus status, std::string message = {}, Clock::time_point now = Clock::now());
     void planningStatistics(GADemoReportFields values);

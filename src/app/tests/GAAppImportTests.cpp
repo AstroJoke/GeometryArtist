@@ -194,6 +194,19 @@ void checkDemoReport(const QString& directory)
     check(markdown.startsWith("# Demo summary") && markdown.contains("| cutting_and_display |") &&
               markdown.contains("\"scenario\": \"random\""), "File menu did not write the Markdown report");
 
+    const auto broken = directory + "/broken.gademo";
+    fixture(broken, "broken");
+    check(window.runDemoReplay(broken), "File request failed before reaching the worker");
+    finishPreview(window);
+    check(window.publishedPoseCount() == 2 && !window.exportDemoReplay(broken) && readDemoFile(broken) == "broken",
+          "Failed replay changed the preview or allowed stale export");
+    check(window.exportDemoReport(path) && QJsonDocument::fromJson(readDemoFile(path)).object().value("status") == "failed",
+          "Asynchronous replay failure was not reported");
+    check(window.runDemoReplay(replay), "Replay restart rejected");
+    stop->trigger();
+    finishPreview(window);
+    check(window.publishedPoseCount() == 2 && !window.exportDemoReplay(broken), "Stopped replay published input");
+
     check(window.runSphereDemo(1, 0), "Sphere setup rejected");
     stop->trigger();
     finishPreview(window);

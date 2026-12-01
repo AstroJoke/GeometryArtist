@@ -29,10 +29,10 @@ public:
         check(ready_, "Uninitialized replacement codec");
         return "alternate:" + gaDemoReplay(recipe);
     }
-    GACuttingDemoRecipe decode(std::string_view text) const override
+    GACuttingDemoRecipe decode(std::string_view text, std::stop_token token) const override
     {
         check(ready_ && text.starts_with("alternate:"), "Wrong codec selected");
-        return gaReadDemoReplay(text.substr(std::string_view("alternate:").size()));
+        return gaReadDemoReplay(text.substr(std::string_view("alternate:").size()), token);
     }
 private:
     bool ready_ = false;
