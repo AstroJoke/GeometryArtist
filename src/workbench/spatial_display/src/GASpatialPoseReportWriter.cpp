@@ -92,9 +92,15 @@ const char* mode(GASpatialPoseSequenceMode value)
         return "sampled_motion";
     case GASpatialPoseSequenceMode::IndependentPlacements:
         return "independent_placements";
+    case GASpatialPoseSequenceMode::ExplicitOperations:
+        return "explicit_operations";
     default:
         return "invalid";
     }
+}
+void counts(std::ostream& out, const GASpatialPoseOperationCounts& value)
+{
+    out << "{\"placements\": " << value.placements << ", \"convex_translations\": " << value.convexTranslations << '}';
 }
 void number(std::ostream& out, std::optional<double> value)
 {
@@ -154,10 +160,14 @@ void gaAccumulatePoseTimings(GASpatialPoseTimings& totals, const GASpatialStepRe
 std::string gaPoseReportJson(const GASpatialPreviewPoseState& s)
 {
     auto out = stream();
-    out << "{\n  \"schema_version\": " << ReportSchema << ",\n  \"kind\": \"sampled_pose_cut\""
+    out << "{\n  \"schema_version\": " << ReportSchema << ",\n  \"kind\": "
+        << quoted(s.sampling && s.sampling->mode == GASpatialPoseSequenceMode::ExplicitOperations
+                      ? "explicit_pose_operations"
+                      : "sampled_pose_cut")
         << ",\n  \"status\": " << quoted(status(s.status)) << ",\n  \"message\": " << quoted(s.message)
         << ",\n  \"display_error\": " << quoted(s.displayError) << ",\n  \"waypoints\": " << s.waypoints
-        << ",\n  \"planned\": " << s.planned << ",\n  \"published\": " << s.published << ",\n  \"sequence\": ";
+        << ",\n  \"input_operations\": " << s.inputOperations << ",\n  \"planned\": " << s.planned
+        << ",\n  \"published\": " << s.published << ",\n  \"sequence\": ";
     if (s.report)
         out << s.report->sequence;
     else
@@ -181,6 +191,16 @@ std::string gaPoseReportJson(const GASpatialPreviewPoseState& s)
             out << s.sampling->sampling.maximumSegments;
         out << ", \"maximum_samples\": " << s.sampling->maximumSamples << '}';
     }
+    else
+        out << "null";
+    out << ",\n  \"planned_operations\": ";
+    if (s.report)
+        counts(out, s.report->plannedOperations);
+    else
+        out << "null";
+    out << ",\n  \"published_operations\": ";
+    if (s.report)
+        counts(out, s.report->publishedOperations);
     else
         out << "null";
     out << ",\n  \"counters\": ";
@@ -217,7 +237,7 @@ std::string gaPoseReportJson(const GASpatialPreviewPoseState& s)
         number(out, t.count ? std::optional(t.maximumMs) : std::nullopt);
         out << '}';
     }
-    out << "\n  },\n  \"semantics\": \"Each sampled placement counts when published, including spatial misses. "
+    out << "\n  },\n  \"semantics\": \"Published placements and convex translation sweeps include spatial misses. "
            "Worker counts are summed across steps. Stage timings are wall durations. Step latency overlaps the "
            "individual stages. Request-to-settled ends when the final display or cancellation work drains. "
            "GPU presentation time is unmeasured. Missing stages are null.\"\n}\n";
@@ -244,6 +264,15 @@ std::string gaPoseReportMarkdown(const GASpatialPreviewPoseState& s)
     }
     if (s.report)
     {
+        if (s.sampling && s.sampling->mode == GASpatialPoseSequenceMode::ExplicitOperations)
+        {
+            const auto& planned = s.report->plannedOperations;
+            const auto& published = s.report->publishedOperations;
+            out << "\n| Operation | Planned | Published |\n|---|---:|---:|\n"
+                << "| Placement | " << planned.placements << " | " << published.placements << " |\n"
+                << "| Convex translation | " << planned.convexTranslations << " | " << published.convexTranslations
+                << " |\n";
+        }
         out << "\n| Counter | Value |\n|---|---:|\n";
         for (auto row : CounterRows)
             out << "| " << row.name << " | " << s.report->totals.*(row.member) << " |\n";

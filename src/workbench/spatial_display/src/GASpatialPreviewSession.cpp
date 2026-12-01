@@ -123,16 +123,29 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         return false;
     const bool poseRequest = motion.has_value();
     const auto waypointCount = motion ? motion->waypoints.size() : 0;
+    const auto operationCount = motion ? motion->operations.size() : 0;
     const auto sampling = motion ? std::optional(motion->policy) : std::nullopt;
     auto job = std::make_shared<ImportJob>();
     job->replace = replace;
     ga::session::Operation operation;
     operation.compute = [job, data = std::move(data), backend = impl_->backend, motion = std::move(motion)]
     {
+        const bool explicitOperations = motion && motion->policy.mode == GASpatialPoseSequenceMode::ExplicitOperations;
+        if (motion)
+        {
+            if (explicitOperations && (motion->operations.empty() || !motion->waypoints.empty()))
+                throw std::invalid_argument("Explicit operations require an operation list and no waypoints");
+            if (!explicitOperations && (motion->waypoints.empty() || !motion->operations.empty()))
+                throw std::invalid_argument("Waypoint mode requires waypoints and no operations");
+        }
         job->result = backend->importGeometry(*data);
         if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
             throw std::runtime_error(job->result.message.empty() ? "Solid import failed" : job->result.message);
-        if (motion)
+        if (explicitOperations)
+            job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
+                                                                    motion->parentToScene, motion->operations,
+                                                                    motion->policy.maximumSamples);
+        else if (motion)
             job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
                                                                     motion->parentToScene, motion->waypoints,
                                                                     motion->policy);
@@ -173,6 +186,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         impl_->poseState.accepted = ga::session::StepClock::now();
         impl_->poseState.sampling = sampling;
         impl_->poseState.waypoints = waypointCount;
+        impl_->poseState.inputOperations = operationCount;
         impl_->poseState.status = GASpatialPreviewPoseStatus::Preparing;
     }
     return true;

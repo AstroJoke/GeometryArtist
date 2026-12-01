@@ -4,6 +4,7 @@
 #include "GASpatialBooleanSession.h"
 #include "GASpatialDisplayBridge.h"
 #include "GASpatialPreviewSession.h"
+#include "GASpatialPoseReportWriter.h"
 
 #include <future>
 #include <iostream>
@@ -155,6 +156,74 @@ void posePreview()
                 model.poseState().report->sequence == cancelled.report->sequence,
             "Static difference failed or discarded the last pose report");
 }
+void mixedPreview()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>());
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Mixed preview stock rejected");
+    drain();
+    require(model.subdivide(1), "Mixed preview partition rejected");
+    drain();
+    GASpatialPreviewMotion motion;
+    motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    motion.operations = {{{}, GASpatialMotionOperation::Placement, {}},
+                         {{}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}}};
+    require(model.runPoses(cube(0, 1), motion), "Mixed preview command rejected");
+    motion.operations.clear(); // The accepted request owns its copy.
+    drain();
+    const auto state = model.poseState();
+    require(model.error().empty() && state.status == GASpatialPreviewPoseStatus::Completed &&
+                state.inputOperations == 2 && state.waypoints == 0 && state.planned == 2 && state.published == 2 &&
+                state.report && state.report->totals.erased == 2 && model.frame().meshes.size() == 6,
+            "Mixed command did not publish empty-leaf removal through the display");
+    require(state.latest && state.latest->operation == GASpatialMotionOperation::ConvexTranslation &&
+                state.latest->translation.x == 1,
+            "Mixed progress lost displacement");
+    const auto json = gaPoseReportJson(state);
+    require(json.find("explicit_operations") != std::string::npos &&
+                json.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1}") != std::string::npos,
+            "Mixed report counts/semantics missing");
+    const auto frame = model.frame();
+    auto ambiguous = motion;
+    ambiguous.waypoints = {{}};
+    ambiguous.operations = {{{}, GASpatialMotionOperation::Placement, {}}};
+    require(model.runPoses(cube(0, 1), ambiguous), "Mixed invalid request not queued");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && !model.error().empty() &&
+                !model.poseState().report && frame.meshes.front().geometry == model.frame().meshes.front().geometry,
+            "Ambiguous inputs changed geometry or silently ignored waypoints");
+    ambiguous.waypoints.clear();
+    ambiguous.policy.mode = GASpatialPoseSequenceMode::SampledMotion;
+    require(model.runPoses(cube(0, 1), ambiguous), "Wrong mode not queued");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed,
+            "Operations silently accepted in waypoint mode");
+    GASpatialPreviewMotion partial;
+    partial.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    partial.operations = {{{{0, 1, 0}, {}}, GASpatialMotionOperation::Placement, {}},
+                          {{{0, 1, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}}};
+    require(model.runPoses(cube(0, 1), partial), "Partial mixed request rejected");
+    while (model.pending() && model.poseState().published == 0)
+    {
+        model.poll();
+        model.wait();
+    }
+    model.cancel();
+    drain();
+    const auto cancelled = model.poseState();
+    require(cancelled.status == GASpatialPreviewPoseStatus::Cancelled && cancelled.report &&
+                cancelled.settled && cancelled.published == 1 && model.frame().meshes.size() == 5 &&
+                gaPoseReportMarkdown(cancelled).find("| Convex translation | 1 | 0 |") != std::string::npos,
+            "Cancelled mixed run lost its published placement or counted the pending sweep");
+}
 void test()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -219,6 +288,7 @@ int main()
         test();
         preview();
         posePreview();
+        mixedPreview();
     }
     catch (const std::exception& e)
     {

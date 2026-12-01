@@ -7,7 +7,8 @@
 enum class GASpatialPoseSequenceMode
 {
     SampledMotion,
-    IndependentPlacements
+    IndependentPlacements,
+    ExplicitOperations
 };
 
 // The displacement is measured in scene coordinates from the supplied starting pose.

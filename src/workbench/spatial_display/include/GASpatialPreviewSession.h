@@ -3,13 +3,14 @@
 #include "GASpatialPoseSession.h"
 #include "GASpatialDisplayBridge.h"
 
-// The request owns the coordinate path and waypoints used for sampling.
+// The request owns its coordinate path and either waypoints or explicit operations.
 struct GASpatialPreviewMotion
 {
     ga::coordinates::FrameId sourceFrame;
     ga::coordinates::FrameTransformSnapshot parentToScene;
     std::vector<ga::coordinates::RigidPose> waypoints;
     GASpatialPoseSequencePolicy policy;
+    std::vector<GASpatialPoseOperation> operations;
 };
 enum class GASpatialPreviewPoseStatus
 {
@@ -41,6 +42,7 @@ struct GASpatialPreviewPoseState
     std::optional<ga::session::StepClock::time_point> accepted, settled;
     std::optional<GASpatialPoseProgress> latest;
     std::optional<GASpatialPoseReport> report;
+    std::size_t inputOperations = 0;
 };
 
 // The owner submits immutable inputs and polls for published frames. Busy sessions reject new commands.
