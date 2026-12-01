@@ -1,3 +1,7 @@
 set(GA_SPHERE_DEMO_HEADERS include/GASphereDemoRecipe.h include/GASphereDemoController.h)
 set(GA_SPHERE_DEMO_SOURCES src/GASphereDemoRecipe.cpp src/GASphereDemoController.cpp)
 set(GA_SPHERE_DEMO_TEST_SOURCES tests/GASphereDemoTests.cpp)
+
+set(GA_BUNNY_DEMO_HEADERS include/GAMeshCarvingRecipe.h)
+set(GA_BUNNY_DEMO_SOURCES src/GAMeshCarvingRecipe.cpp)
+set(GA_BUNNY_DEMO_TEST_SOURCES tests/GABunnyDemoTests.cpp)
