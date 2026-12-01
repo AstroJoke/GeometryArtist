@@ -65,6 +65,7 @@ public:
     [[nodiscard]] bool exportRandomReplay(const QString& path);
     [[nodiscard]] bool runBunnyDemo(GABunnyRunSettings settings = {});
     [[nodiscard]] bool runSphereDemo(unsigned level = 1, unsigned partitionDepth = 1);
+    [[nodiscard]] bool subtractPositionedOperand();
     [[nodiscard]] bool placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned = false);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);
     [[nodiscard]] std::size_t publishedPoseCount() const;

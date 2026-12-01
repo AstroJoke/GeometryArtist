@@ -281,6 +281,20 @@ void checkNonCuttingPlacement(const QString& plugin, const QString& root)
     window.findChild<QAction*>("actionReset")->trigger();
     finishPreview(window);
     check(window.spatialOperandModel() == moved, "Cancelled placement changed the preview");
+
+    GASpatialPlacementSettings atStock;
+    atStock.translation = {-3, -3, -3};
+    check(window.placeSelectedOperand(atStock, true), "Move held cutter into stock");
+    finishPreview(window);
+    const auto cutPose = window.spatialOperandModel();
+    auto* cut = window.findChild<QAction*>("actionSubtractPositionedOperand");
+    check(cut && window.findChild<QMenu*>("menuEdit")->actions().contains(cut), "Positioned cut menu missing");
+    cut->trigger();
+    check(window.spatialPreviewPending() && !window.subtractPositionedOperand(), "Duplicate positioned cut accepted");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7 &&
+              window.spatialOperandModel() == cutPose && window.artifactCount() == 2,
+          "Cut at current pose used the selected stock or lost the positioned operand");
 }
 
 void checkHelicalEntry(const QString& plugin, const QString& root)

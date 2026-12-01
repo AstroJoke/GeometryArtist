@@ -6,6 +6,7 @@
 #include "GASpatialPreviewSession.h"
 #include "GASpatialPoseReportWriter.h"
 
+#include <algorithm>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -289,15 +290,15 @@ void nonCuttingPlacement()
             model.wait();
         }
     };
-    require(!model.repositionOperand({}), "Missing placement accepted");
+    require(!model.repositionOperand({}) && !model.subtractPositionedOperand(), "Missing placement accepted");
     require(model.placeOperand(cube(0, 1), {}), "Placement without stock");
     drain();
     require(model.capturePositionedOperand() && model.operandDisplay() &&
-                model.frame().meshes.empty(),
+                model.frame().meshes.empty() && !model.subtractPositionedOperand(),
             "Free placement created stock or cut endpoint");
     require(model.load(cube(0, 2)), "Placement stock");
     drain();
-    require(!model.capturePositionedOperand(), "Load retained obsolete placement");
+    require(!model.capturePositionedOperand() && !model.subtractPositionedOperand(), "Load retained obsolete placement");
     require(model.subdivide(1), "Placement partition");
     drain();
     const auto frame = model.frame();
@@ -354,6 +355,56 @@ void nonCuttingPlacement()
     }
     require(headless.capturePositionedOperand() && !headless.operandDisplay(),
             "Native placement incorrectly depends on the optional wireframe");
+}
+void positionedCut()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion);
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Positioned cut stock");
+    drain();
+    require(model.subdivide(1), "Positioned cut partition");
+    drain();
+    const auto revision = model.captureMesh().revision();
+    require(model.placeOperand(cube(0, 1), {}), "Place cutter at first corner");
+    drain();
+
+    // Half a turn about Z puts the original unit cube in the opposite stock octant.
+    ga::coordinates::FrameTransformSnapshot endpoint;
+    endpoint.steps = {{{{2, 2, 1}, {0, 0, 1, 0}}, false}};
+    require(model.repositionOperand(endpoint), "Reposition to opposite corner");
+    drain();
+    const auto source = model.capturePositionedOperand()->request().source;
+    require(model.subtractPositionedOperand(), "Start cancellable positioned cut");
+    model.cancel();
+    drain();
+    require(model.captureMesh().revision() == revision && model.captureMesh().bodyCount() == 8,
+            "Cancelled positioned cut changed the stock");
+    require(model.subtractPositionedOperand(), "Retry positioned cut");
+    drain();
+    const auto stock = model.captureMesh();
+    require(model.error().empty() && stock.bodyCount() == 7 &&
+                std::abs(signedVolume(*stock.build()) - 7) < VolumeTolerance,
+            "Positioned cut removed more than the endpoint octant");
+    for (const auto& draw : model.frame().meshes)
+    {
+        const auto& vertices = draw.geometry->triangles;
+        require(std::any_of(vertices.begin(), vertices.end(), [](const auto& vertex)
+        {
+            const auto& p = vertex.position;
+            return p[0] < 1 || p[1] < 1 || p[2] < 1;
+        }), "Cut removed the source octant instead of the rotated endpoint");
+    }
+    require(!model.operandDisplay() && model.capturePositionedOperand()->request().source == source,
+            "Positioned cut depended on the wireframe or replaced its source");
 }
 void operandPoseDisplay()
 {
@@ -523,6 +574,7 @@ int main()
         posePreview();
         mixedPreview();
         nonCuttingPlacement();
+        positionedCut();
         operandPoseDisplay();
     }
     catch (const std::exception& e)

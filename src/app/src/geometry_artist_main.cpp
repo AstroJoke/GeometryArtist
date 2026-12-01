@@ -292,6 +292,14 @@ void geomart::GeometryArtistMain::treatAction()
     };
     addPlacement(tr("Position selected operand (no cutting)..."), "actionPositionSelectedOperand", false);
     addPlacement(tr("Reposition current operand (no cutting)..."), "actionRepositionOperand", true);
+    auto* subtractPositioned = new QAction(tr("Subtract positioned operand once"), this);
+    subtractPositioned->setObjectName("actionSubtractPositionedOperand");
+    ui_->menuEdit->addAction(subtractPositioned);
+    connect(subtractPositioned, &QAction::triggered, this,
+            [this]
+            {
+                (void)subtractPositionedOperand();
+            });
     auto* helix = new QAction(tr("Generate helical mesh..."), this);
     helix->setObjectName("actionGenerateHelicalMesh");
     ui_->menuEdit->addAction(helix);
@@ -1189,6 +1197,21 @@ bool geomart::GeometryArtistMain::placeSelectedOperand(const GASpatialPlacementS
         statusBar()->showMessage(QString::fromUtf8(error.what()));
         return false;
     }
+}
+
+bool geomart::GeometryArtistMain::subtractPositionedOperand()
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->preview->subtractPositionedOperand())
+    {
+        statusBar()->showMessage(tr("Load stock and position an operand before cutting."));
+        return false;
+    }
+    impl_->fitNextPublication = false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Subtracting at the current operand position..."));
+    return true;
 }
 
 bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& settings)

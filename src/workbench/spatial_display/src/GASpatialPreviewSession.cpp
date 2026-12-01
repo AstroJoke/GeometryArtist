@@ -18,6 +18,7 @@ struct ImportJob
     std::string operandError;
     bool replace = false;
     std::optional<GASpatialOperandSnapshot> placement;
+    GASpatialGeometry placedCutter;
     ga::render::Matrix4f model;
     GASpatialGeometryResult result;
     std::shared_ptr<const GASpatialPoseSequence> sequence;
@@ -185,14 +186,22 @@ bool GASpatialPreviewSession::subtract(std::shared_ptr<const GADataObject> data)
 bool GASpatialPreviewSession::placeOperand(std::shared_ptr<const GADataObject> data,
                                           ga::coordinates::FrameTransformSnapshot placement)
 {
-    return submitPlacement(std::move(data), {}, std::move(placement));
+    return submitPlacement(std::move(data), {}, std::move(placement), false);
 }
 bool GASpatialPreviewSession::repositionOperand(ga::coordinates::FrameTransformSnapshot placement)
 {
     impl_->check();
     if (!impl_->positionedOperand)
         return false;
-    return submitPlacement({}, impl_->positionedOperand->request().source, std::move(placement));
+    return submitPlacement({}, impl_->positionedOperand->request().source, std::move(placement), false);
+}
+bool GASpatialPreviewSession::subtractPositionedOperand()
+{
+    impl_->check();
+    if (pending() || !impl_->positionedOperand || impl_->scene->scene().ids().empty())
+        return false;
+    auto request = impl_->positionedOperand->request();
+    return submitPlacement({}, std::move(request.source), std::move(request.localToScene), true);
 }
 std::optional<GASpatialOperandSnapshot> GASpatialPreviewSession::capturePositionedOperand() const
 {
@@ -202,17 +211,27 @@ std::optional<GASpatialOperandSnapshot> GASpatialPreviewSession::capturePosition
     return impl_->positionedOperand;
 }
 bool GASpatialPreviewSession::submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
-                                             ga::coordinates::FrameTransformSnapshot placement)
+                                             ga::coordinates::FrameTransformSnapshot placement, bool cut)
 {
     impl_->check();
     if (pending() || !impl_->motion || (!source && !data))
         return false;
 
     auto job = std::make_shared<ImportJob>();
+    if (cut)
+    {
+        // The current wireframe may be hidden or unavailable. The cut uses the native placement.
+        if (const auto& overlay = impl_->desiredOperand)
+        {
+            job->model = overlay->model;
+            job->operand = overlay->geometry;
+        }
+        job->operandError = impl_->desiredOperandError;
+    }
     const auto cachedMesh = source && impl_->desiredOperand ? impl_->desiredOperand->geometry : nullptr;
     ga::session::Operation operation;
     operation.compute = [job, backend = impl_->backend, motion = impl_->motion, display = impl_->displayPolicy.prepareOperand,
-                         data = std::move(data), source = std::move(source), placement = std::move(placement), cachedMesh]
+                         data = std::move(data), source = std::move(source), placement = std::move(placement), cachedMesh, cut]
     {
         job->result = source ? GASpatialGeometryResult{GAGeometryStatus::Success, source, {}} : backend->importGeometry(*data);
         if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
@@ -220,10 +239,12 @@ bool GASpatialPreviewSession::submitPlacement(std::shared_ptr<const GADataObject
 
         // Validate an absolute placement from the native source before publishing the overlay.
         job->placement.emplace(job->result.geometry, placement);
-        const auto placed = job->placement->prepare(*motion);
+        auto placed = job->placement->prepare(*motion);
         if (placed.status != GAGeometryStatus::Success || !placed.geometry)
             throw std::runtime_error(placed.message.empty() ? "Operand placement failed" : placed.message);
-        if (display)
+        if (cut)
+            job->placedCutter = std::move(placed.geometry);
+        else if (display)
         {
             job->model = gaSpatialOperandModel(placement);
             job->operand = cachedMesh ? cachedMesh : gaProjectSpatialMesh(job->result.geometry);
@@ -350,7 +371,7 @@ bool GASpatialPreviewSession::poll()
                 impl_->replacementScene = std::move(scene);
                 impl_->replacementDisplay->request();
             }
-            else if (imported->placement)
+            else if (imported->placement && !imported->placedCutter)
             {
                 impl_->updateOperand(*imported);
                 // A preview with no stock needs its first empty frame at revision zero.
@@ -399,7 +420,7 @@ bool GASpatialPreviewSession::poll()
                     throw std::runtime_error("Spatial pose runner is busy");
                 impl_->poseState.status = GASpatialPreviewPoseStatus::Running;
             }
-            else if (!impl_->scene->submitDifference(imported->result.geometry,
+            else if (!impl_->scene->submitDifference(imported->placedCutter ? imported->placedCutter : imported->result.geometry,
                                                      [this, imported](const auto& result)
                                                      {
                                                          if (result.status == GASpatialStepStatus::Published)

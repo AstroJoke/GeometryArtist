@@ -64,6 +64,7 @@ public:
     // Absolute scene placement of the original operand, prepared on the worker.
     bool placeOperand(std::shared_ptr<const GADataObject> data, ga::coordinates::FrameTransformSnapshot placement);
     bool repositionOperand(ga::coordinates::FrameTransformSnapshot placement);
+    bool subtractPositionedOperand();
     std::optional<GASpatialOperandSnapshot> capturePositionedOperand() const;
     bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
     GASpatialPreviewPoseState poseState() const;
@@ -84,7 +85,7 @@ private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
                 std::optional<GASpatialPreviewMotion> motion = {});
     bool submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
-                         ga::coordinates::FrameTransformSnapshot placement);
+                         ga::coordinates::FrameTransformSnapshot placement, bool cut);
     void settlePoseReport();
     class Impl;
     std::unique_ptr<Impl> impl_;
