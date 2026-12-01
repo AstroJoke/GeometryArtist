@@ -73,6 +73,14 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
                 recorder_.finish(cancelled ? GADemoRunStatus::Cancelled : GADemoRunStatus::Failed);
                 return;
             }
+            recorder_.planningStatistics({{"tested_positions", std::uint64_t(job->statistics.testedPositions)},
+                                          {"target_faces", std::uint64_t(job->statistics.targetFaces)},
+                                          {"translation_sweeps", std::uint64_t(job->statistics.translationSweeps)},
+                                          {"rejected_sweeps", std::uint64_t(job->statistics.rejectedSweeps)},
+                                          {"rotation_cuts", std::uint64_t(job->statistics.rotationCuts)},
+                                          {"non_cutting_turns", std::uint64_t(job->statistics.nonCuttingTurns)},
+                                          {"protection_radius", job->statistics.protectionRadius},
+                                          {"worker_planning_ms", job->statistics.planningMilliseconds}});
             const auto loading = GADemoRunRecorder::Clock::now();
             if (!preview_.load(job->stock))
             {
@@ -133,12 +141,12 @@ void GABunnyDemoController::advance()
         }
         error_ = "Bunny operations rejected";
     }
+    auto status = GADemoRunStatus::Completed;
     if (phase_ == Phase::Cancelling)
-        recorder_.finish(GADemoRunStatus::Cancelled);
+        status = GADemoRunStatus::Cancelled;
     else if (!error_.empty())
-        recorder_.finish(GADemoRunStatus::Failed, error_);
-    else if (phase_ == Phase::Cutting)
-        recorder_.finishCut(preview_.poseState());
+        status = GADemoRunStatus::Failed;
+    recorder_.settle(preview_, status, error_);
     phase_ = Phase::Idle;
     recipe_ = {};
 }

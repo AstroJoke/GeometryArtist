@@ -2,6 +2,8 @@
 
 #include <chrono>
 #include <iostream>
+#include <limits>
+#include <locale>
 #include <stdexcept>
 
 namespace
@@ -11,6 +13,10 @@ void check(bool ok, const char* message)
     if (!ok)
         throw std::runtime_error(message);
 }
+struct DecimalComma : std::numpunct<char>
+{
+    char do_decimal_point() const override { return ','; }
+};
 } // namespace
 
 int main()
@@ -39,6 +45,38 @@ int main()
         recorder.finish(GADemoRunStatus::Failed, "missing target", begin);
         check(report.requestToSettledMs == 0 && elapsed(Stage::Planning) == 0 && !elapsed(Stage::Recipe) &&
                   report.message == "missing target", "Zero-duration planning failure was lost");
+        auto details = report;
+        details.message = "invalid \"input\"\n\\path";
+        details.metadata.parameters = {{"radius", 1.25}, {"missing", std::numeric_limits<double>::infinity()},
+                                       {"flag", true}, {"budget", std::numeric_limits<std::uint64_t>::max()}};
+        const auto json = gaDemoReportJson(details);
+        const auto locale = std::locale();
+        std::locale::global(std::locale(locale, new DecimalComma));
+        const auto localized = gaDemoReportJson(details);
+        std::locale::global(locale);
+        check(json == localized && json.find(R"("radius": 1.25)") != std::string::npos &&
+                  json.find(R"("missing": null)") != std::string::npos &&
+                  json.find(R"("flag": true)") != std::string::npos &&
+                  json.find("18446744073709551615") != std::string::npos &&
+                  json.find(R"(invalid \"input\"\u000a\\path)") != std::string::npos,
+              "JSON changed number types, locale or diagnostic escaping");
+        const auto markdown = gaDemoReportMarkdown(details);
+        check(markdown.find("| planning | 0 |") != std::string::npos &&
+                  markdown.find("| loading | null |") != std::string::npos &&
+                  markdown.find("    {\n") != std::string::npos, "Markdown lost timing or structured details");
+        for (auto status : {GADemoRunStatus::Idle, GADemoRunStatus::Running})
+        {
+            details.status = status;
+            for (auto writer : {gaDemoReportJson, gaDemoReportMarkdown})
+            {
+                try
+                {
+                    (void)writer(details);
+                    throw std::runtime_error("Exported an unsettled report");
+                }
+                catch (const std::invalid_argument&) {}
+            }
+        }
     }
     catch (const std::exception& error)
     {

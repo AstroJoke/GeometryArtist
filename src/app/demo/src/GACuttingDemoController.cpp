@@ -60,12 +60,12 @@ void GACuttingDemoController::advance()
         }
         error_ = "Cutting demo placements rejected";
     }
+    auto status = GADemoRunStatus::Completed;
     if (phase_ == Phase::Cancelling)
-        recorder_.finish(GADemoRunStatus::Cancelled);
+        status = GADemoRunStatus::Cancelled;
     else if (!error_.empty())
-        recorder_.finish(GADemoRunStatus::Failed, error_);
-    else if (phase_ == Phase::Cutting)
-        recorder_.finishCut(preview_.poseState());
+        status = GADemoRunStatus::Failed;
+    recorder_.settle(preview_, status, error_);
     phase_ = Phase::Idle;
     recipe_ = {};
 }

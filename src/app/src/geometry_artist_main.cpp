@@ -119,6 +119,8 @@ public:
     std::unique_ptr<GARandomDemoController> randomDemo;
     std::unique_ptr<GABunnyDemoController> bunnyDemo;
     std::unique_ptr<GASphereDemoController> sphereDemo;
+    // Controllers own their report for the lifetime of the window.
+    const GADemoRunReport* lastDemoReport = nullptr;
     GAOrbitCamera camera;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
@@ -243,6 +245,22 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    auto* demoReport = new QAction(tr("Export last demo report..."), this);
+    demoReport->setObjectName("actionExportDemoReport");
+    ui_->menuFile->addAction(demoReport);
+    connect(demoReport, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending() || !impl_->lastDemoReport ||
+                    !gaDemoReportTerminal(impl_->lastDemoReport->status))
+                {
+                    statusBar()->showMessage(tr("Finish or stop a demo before exporting its summary."));
+                    return;
+                }
+                const auto path = reportPath(tr("Export last demo report"), "demo-report");
+                if (!path.isEmpty())
+                    (void)exportDemoReport(path);
+            });
     auto* exportReport = ui_->actionExportReport;
     exportReport->setText(tr("Export last pose report..."));
     exportReport->setObjectName("actionExportPoseReport");
@@ -254,19 +272,9 @@ void geomart::GeometryArtistMain::treatAction()
                     statusBar()->showMessage(tr("Finish or stop a pose run before exporting its report."));
                     return;
                 }
-                QFileDialog dialog(this, tr("Export pose report"));
-                dialog.setAcceptMode(QFileDialog::AcceptSave);
-                dialog.setNameFilters({tr("JSON report (*.json)"), tr("Markdown report (*.md)")});
-                dialog.setDefaultSuffix("json");
-                dialog.selectFile("pose-report");
-                connect(&dialog, &QFileDialog::filterSelected, &dialog,
-                        [&dialog](const QString& filter)
-                        {
-                            dialog.setDefaultSuffix(filter.contains("*.md") ? "md" : "json");
-                        });
-                // Qt resolves the suffix before overwrite confirmation.
-                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-                    (void)exportPoseReport(dialog.selectedFiles().front());
+                const auto path = reportPath(tr("Export pose report"), "pose-report");
+                if (!path.isEmpty())
+                    (void)exportPoseReport(path);
             });
     auto* poseCut = new QAction(tr("Run sampled pose cut..."), this);
     poseCut->setObjectName("actionRunPoseCut");
@@ -779,6 +787,7 @@ bool geomart::GeometryArtistMain::runRandomDemo(GARandomDemoSettings settings)
         return false;
     }
     impl_->fitNextPublication = true;
+    impl_->lastDemoReport = &impl_->randomDemo->report();
     impl_->poseProgress->hide();
     return true;
 }
@@ -806,6 +815,7 @@ bool geomart::GeometryArtistMain::replayRandomDemo(const QString& path)
         return false;
     }
     impl_->fitNextPublication = true;
+    impl_->lastDemoReport = &impl_->randomDemo->report();
     impl_->poseProgress->hide();
     return true;
 }
@@ -852,6 +862,7 @@ bool geomart::GeometryArtistMain::runBunnyDemo(GABunnyRunSettings settings)
             statusBar()->showMessage(QString::fromStdString(impl_->bunnyDemo->error()));
             return false;
         }
+        impl_->lastDemoReport = &impl_->bunnyDemo->report();
         impl_->poseProgress->hide();
         statusBar()->showMessage(tr("Planning Bunny cuts in the background..."));
         return true;
@@ -873,6 +884,7 @@ bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partiti
         return false;
     }
     impl_->fitNextPublication = true;
+    impl_->lastDemoReport = &impl_->sphereDemo->report();
     impl_->poseProgress->hide();
     statusBar()->showMessage(tr("Preparing Sphere stock and partitions..."));
     return true;
@@ -913,6 +925,58 @@ bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& se
         return false;
     }
 }
+QString geomart::GeometryArtistMain::reportPath(const QString& title, const QString& suggestedName)
+{
+    QFileDialog dialog(this, title);
+    dialog.setAcceptMode(QFileDialog::AcceptSave);
+    dialog.setNameFilters({tr("JSON report (*.json)"), tr("Markdown report (*.md)")});
+    dialog.setDefaultSuffix("json");
+    dialog.selectFile(suggestedName);
+    connect(&dialog, &QFileDialog::filterSelected, &dialog, [&dialog](const QString& filter)
+    {
+        dialog.setDefaultSuffix(filter.contains("*.md") ? "md" : "json");
+    });
+    if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+        return dialog.selectedFiles().front();
+    return {};
+}
+
+namespace
+{
+bool reportIsMarkdown(const QString& path)
+{
+    const auto suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != "json" && suffix != "md")
+        throw std::invalid_argument("Report extension must be .json or .md");
+    return suffix == "md";
+}
+void writeReport(const QString& path, const std::string& text)
+{
+    const auto bytes = QByteArray::fromStdString(text);
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        throw std::runtime_error(QObject::tr("Report save failed: %1").arg(file.errorString()).toStdString());
+}
+} // namespace
+
+bool geomart::GeometryArtistMain::exportDemoReport(const QString& path)
+{
+    const auto* report = impl_->lastDemoReport;
+    if (path.isEmpty() || spatialPreviewPending() || !report || !gaDemoReportTerminal(report->status))
+        return false;
+    try
+    {
+        writeReport(path, reportIsMarkdown(path) ? gaDemoReportMarkdown(*report) : gaDemoReportJson(*report));
+        statusBar()->showMessage(tr("Saved demo summary: %1").arg(path));
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
 bool geomart::GeometryArtistMain::exportPoseReport(const QString& path)
 {
     if (path.isEmpty())
@@ -924,19 +988,8 @@ bool geomart::GeometryArtistMain::exportPoseReport(const QString& path)
     }
     try
     {
-        const auto suffix = QFileInfo(path).suffix().toLower();
-        if (suffix != "json" && suffix != "md")
-            throw std::invalid_argument("Report extension must be .json or .md");
         const auto state = impl_->preview->poseState();
-        const auto text = suffix == "md" ? gaPoseReportMarkdown(state) : gaPoseReportJson(state);
-        const auto bytes = QByteArray::fromStdString(text);
-        // Atomic single-file replacement, using Qt Unicode paths; no kernel filesystem dependency.
-        QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
-        {
-            statusBar()->showMessage(tr("Report save failed: %1").arg(file.errorString()));
-            return false;
-        }
+        writeReport(path, reportIsMarkdown(path) ? gaPoseReportMarkdown(state) : gaPoseReportJson(state));
         statusBar()->showMessage(tr("Saved pose report: %1").arg(path));
         return true;
     }

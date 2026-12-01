@@ -98,6 +98,74 @@ QByteArray cubeOff(double lo, double hi)
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+QByteArray readDemoFile(const QString& path)
+{
+    QFile file(path);
+    check(file.open(QIODevice::ReadOnly), "Cannot read demo report");
+    return file.readAll();
+}
+
+void checkDemoReport(const QString& directory)
+{
+    geomart::GeometryArtistMain window;
+    auto* action = window.findChild<QAction*>("actionExportDemoReport");
+    auto* fileMenu = window.findChild<QMenu*>("menuFile");
+    auto* stop = window.findChild<QAction*>("actionReset");
+    check(action && fileMenu && fileMenu->actions().contains(action) && stop, "Missing demo report controls");
+    const auto path = directory + QString::fromUtf8("/\u603b\u62a5\u544a.json");
+    fixture(path, "keep");
+    check(!window.exportDemoReport(path) && readDemoFile(path) == "keep", "Idle export replaced file");
+    check(window.runRandomDemo({.seed = 123, .poses = 2}), "Random demo rejected");
+    check(!window.exportDemoReport(path) && readDemoFile(path) == "keep", "Busy export replaced file");
+    finishPreview(window);
+    check(!window.runSphereDemo(0, 0) && window.exportDemoReport(path), "Rejected demo changed report selection");
+    const auto json = QJsonDocument::fromJson(readDemoFile(path)).object();
+    check(json.value("kind") == "cutting_demo" && json.value("schema_version").toInt() == 1 &&
+              json.value("scenario") == "random" && json.value("status") == "completed" &&
+              json.value("parameters").toObject().value("seed").toInt() == 123 &&
+              json.value("phase_wall_ms").toObject().value("planning").isNull() &&
+              json.value("pose_report").toObject().value("published").toInt() == 2,
+          "Random JSON lost the selected run or nested cuts");
+    const auto unsupported = directory + "/demo.txt";
+    fixture(unsupported, "keep");
+    check(!window.exportDemoReport(unsupported) && readDemoFile(unsupported) == "keep", "Unsupported extension replaced file");
+
+    bool choseMarkdown = false;
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        auto* name = dialog->findChild<QLineEdit*>("fileNameEdit");
+        const auto filters = dialog->nameFilters().filter("*.md");
+        if (!name || filters.size() != 1)
+        {
+            dialog->reject();
+            return;
+        }
+        dialog->selectNameFilter(filters.front());
+        // Programmatic filter selection does not emit the user's filterSelected signal.
+        dialog->filterSelected(filters.front());
+        choseMarkdown = dialog->defaultSuffix() == "md";
+        dialog->setDirectory(directory);
+        name->setText("demo-summary");
+        QMetaObject::invokeMethod(dialog, "accept");
+    });
+    action->trigger();
+    check(choseMarkdown, "Markdown filter did not set the file suffix");
+    const auto markdown = readDemoFile(directory + "/demo-summary.md");
+    check(markdown.startsWith("# Demo summary") && markdown.contains("| cutting_and_display |") &&
+              markdown.contains("\"scenario\": \"random\""), "File menu did not write the Markdown report");
+
+    check(window.runSphereDemo(1, 0), "Sphere setup rejected");
+    stop->trigger();
+    finishPreview(window);
+    check(window.exportDemoReport(path), "Cancelled Sphere report unavailable");
+    const auto sphere = QJsonDocument::fromJson(readDemoFile(path)).object();
+    check(sphere.value("scenario") == "sphere" && sphere.value("status") == "cancelled" &&
+              sphere.value("pose_report").isNull(), "Cancelled setup borrowed the preceding random cuts");
+}
+
 void checkRandomReplayFile(const QString& directory)
 {
     const QString path = directory + QString::fromUtf8("/\u5207\u524a.garandom");
@@ -324,6 +392,13 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
         check(json.value("status") == "cancelled" && json.value("published").toInt() == 3 &&
                   json.value("counters").toObject().value("booleans").toInt() > 0,
               "Stopped Bunny run lost its three published cuts");
+        const auto summary = directory + "/bunny-demo.json";
+        check(window.exportDemoReport(summary), "Bunny summary unavailable");
+        const auto demo = QJsonDocument::fromJson(readDemoFile(summary)).object();
+        check(demo.value("scenario") == "bunny" && demo.value("status") == "cancelled" &&
+                  demo.value("pose_report").toObject() == json &&
+                  demo.value("planning_statistics").toObject().value("target_faces").toInt() > 0,
+              "Bunny summary lost planning statistics or published cuts");
         return json.value("planned").toInt();
     };
     const int coarse = prefix({0, 1, true, true, 90});
@@ -735,6 +810,7 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
     check(!window.findChild<QAction*>("actionRunRandomDemo") && !window.findChild<QAction*>("actionReplayRandomDemo") &&
               !window.findChild<QAction*>("actionExportRandomReplay"), "Random actions present without a preview");
+    check(!window.findChild<QAction*>("actionExportDemoReport"), "Demo report action present without preview");
     check(!window.findChild<QAction*>("actionRunBunnyDemo"), "Bunny command present without preview");
     check(!window.findChild<QAction*>("actionRunSphereDemo"), "Sphere command present without preview");
     check(!window.findChild<QAction*>("actionRunPoseCut"), "Pose command present without a preview");
@@ -751,6 +827,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--demo-report"))
+        {
+            checkDemoReport(temporary.path());
+            return 0;
+        }
         if (application.arguments().contains("--random-window"))
         {
             checkRandomMenu(temporary.path());

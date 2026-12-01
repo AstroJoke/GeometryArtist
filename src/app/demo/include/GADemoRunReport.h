@@ -36,6 +36,9 @@ struct GADemoRunReport
     std::array<std::optional<double>, static_cast<std::size_t>(GADemoRunStage::Count)> phaseWallMs{};
     std::optional<double> requestToSettledMs;
     std::string message;
+    GADemoReportFields planningStatistics;
+    // The settled snapshot belongs to the cut sequence started by this demo.
+    std::optional<GASpatialPreviewPoseState> pose;
 };
 class GADemoRunRecorder
 {
@@ -44,7 +47,8 @@ public:
     void start(GADemoRunMetadata metadata, GADemoRunStage stage, Clock::time_point now = Clock::now());
     void enter(GADemoRunStage stage, Clock::time_point now = Clock::now());
     void finish(GADemoRunStatus status, std::string message = {}, Clock::time_point now = Clock::now());
-    void finishCut(const GASpatialPreviewPoseState& pose);
+    void planningStatistics(GADemoReportFields values);
+    void settle(const GASpatialPreviewSession& preview, GADemoRunStatus status, std::string message);
     const GADemoRunReport& report() const noexcept
     {
         return report_;
@@ -56,3 +60,7 @@ private:
     Clock::time_point started_{}, stageStarted_{};
     std::optional<GADemoRunStage> stage_;
 };
+
+bool gaDemoReportTerminal(GADemoRunStatus status) noexcept;
+std::string gaDemoReportJson(const GADemoRunReport& report);
+std::string gaDemoReportMarkdown(const GADemoRunReport& report);
