@@ -129,6 +129,7 @@ public:
     std::unique_ptr<GASphereDemoController> sphereDemo;
     // Controllers own their report for the lifetime of the window.
     const IGADemoRun* lastDemo = nullptr;
+    QAction* showOperand = nullptr;
     GAOrbitCamera camera;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
@@ -223,7 +224,7 @@ void geomart::GeometryArtistMain::treatGUI()
     };
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
         std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, wakeup,
-        std::make_shared<GACgalSpatialMotionAdapter>());
+        std::make_shared<GACgalSpatialMotionAdapter>(), GASpatialPreviewDisplayPolicy{.prepareOperand = true});
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
     impl_->helical = std::make_unique<GAHelicalMeshSession>(std::make_shared<GACgalSpatialGeometryAdapter>(), wakeup);
@@ -262,6 +263,18 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    impl_->showOperand = new QAction(tr("Show last published operand"), this);
+    impl_->showOperand->setObjectName("actionShowSpatialOperand");
+    impl_->showOperand->setCheckable(true);
+    impl_->showOperand->setChecked(true);
+    impl_->showOperand->setToolTip(
+        tr("Wireframe at the published operand position; sweep endpoint, not the swept solid."));
+    ui_->menuView->addAction(impl_->showOperand);
+    connect(impl_->showOperand, &QAction::toggled, this,
+            [this]
+            {
+                refreshSpatialFrame();
+            });
     auto* helix = new QAction(tr("Generate helical mesh..."), this);
     helix->setObjectName("actionGenerateHelicalMesh");
     ui_->menuEdit->addAction(helix);
@@ -933,7 +946,11 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
         else if (!spatialPreviewPending())
         {
             const auto error = spatialPreviewError();
-            statusBar()->showMessage(error.isEmpty() ? tr("Preview ready.") : error);
+            const auto operandError = impl_->preview->operandDisplayError();
+            if (error.isEmpty() && !operandError.empty())
+                statusBar()->showMessage(tr("Operand display unavailable: %1").arg(QString::fromStdString(operandError)));
+            else
+                statusBar()->showMessage(error.isEmpty() ? tr("Preview ready.") : error);
         }
     }
     catch (const std::exception& error)
@@ -1270,6 +1287,9 @@ void geomart::GeometryArtistMain::updatePoseProgress()
     const auto error = spatialPreviewError();
     if (!error.isEmpty())
         message += QStringLiteral(" — ") + error;
+    const auto operandError = impl_->preview->operandDisplayError();
+    if (!operandError.empty())
+        message += tr(" — Operand display unavailable: %1").arg(QString::fromStdString(operandError));
     statusBar()->showMessage(message);
 }
 
@@ -1302,7 +1322,18 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
         draw.showNormals = ui_->actionShowNormals->isChecked();
         draw.normalColors = ui_->actionShowNormalMap->isChecked();
     }
+    if (impl_->showOperand && impl_->showOperand->isChecked())
+        if (const auto operand = impl_->preview->operandDisplay())
+            gaAppendSpatialOperand(frame, *operand);
     impl_->viewport->setFrame(std::move(frame));
+}
+
+std::optional<std::array<float, 16>> geomart::GeometryArtistMain::spatialOperandModel() const
+{
+    if (impl_->showOperand && impl_->showOperand->isChecked())
+        if (const auto operand = impl_->preview->operandDisplay())
+            return operand->model.elements;
+    return std::nullopt;
 }
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const

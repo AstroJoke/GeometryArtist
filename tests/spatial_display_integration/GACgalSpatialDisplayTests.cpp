@@ -276,6 +276,107 @@ void mixedPreview()
                 gaPoseReportMarkdown(cancelled).find("| Convex translation | 1 | 0 |") != std::string::npos,
             "Cancelled mixed run lost its published placement or counted the pending sweep");
 }
+void operandPoseDisplay()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Operand display stock");
+    drain();
+    const auto stock = model.frame().meshes.front().geometry;
+    const auto revision = model.captureMesh().revision();
+    GASpatialPreviewMotion motion;
+    motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    motion.parentToScene.steps = {{{{10, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, std::acos(-1) / 2)}, false}};
+    motion.operations = {{{}, GASpatialMotionOperation::Placement, {}},
+                         {{{1, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}},
+                         {{{1, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {2, 0, 0}}};
+    require(model.runPoses(cube(0, .25), motion), "Operand display operations");
+    std::shared_ptr<const ga::render::MeshGeometry> geometry;
+    std::size_t observed = 0;
+    while (model.pending())
+    {
+        model.poll();
+        if (const auto display = model.operandDisplay())
+        {
+            if (!geometry)
+                geometry = display->geometry;
+            require(display->geometry == geometry, "Pose updates rebuilt source display mesh");
+            require(display->sceneRevision == revision && model.frame().meshes.front().geometry == stock,
+                    "Nonintersecting operation rebuilt stock or lost display revision");
+            observed = std::max(observed, display->sample.value() + 1);
+        }
+        model.wait();
+    }
+    const auto display = model.operandDisplay();
+    require(observed == 3 && display && display->sample == 2 && geometry->triangles.size() == 36,
+            "No-op poses did not update the display");
+    const auto& m = display->model.elements;
+    require(std::abs(m[12] - 12) < 1e-5 && std::abs(m[13] - 1) < 1e-5 && std::abs(m[1] - 1) < 1e-5,
+            "Sweep endpoint did not use parent rotation followed by scene displacement");
+    for (const auto& v : geometry->triangles)
+        require(v.position[0] <= .25f, "Displayed swept hull instead of source operand");
+    require(model.subdivide(1), "Partition displayed stock");
+    drain();
+    const auto partitioned = model.operandDisplay();
+    require(partitioned && partitioned->sceneRevision != revision &&
+                partitioned->sceneRevision == model.captureMesh().revision() &&
+                partitioned->geometry == geometry && partitioned->model == display->model,
+            "Stock subdivision lost the last operand or left its revision behind");
+    require(model.runPoses(cube(0, .25), motion), "Cancelled display fixture");
+    model.cancel();
+    drain();
+    require(model.operandDisplay()->geometry == geometry && model.operandDisplay()->model == display->model,
+            "Unpublished cancelled request changed operand display");
+    auto invalid = motion;
+    invalid.operations.clear();
+    require(model.runPoses(cube(0, .25), invalid), "Failed display fixture");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed &&
+                model.operandDisplay()->geometry == geometry,
+            "Preparation failure changed published operand");
+    require(model.load(cube(0, 2)), "Operand display clear");
+    drain();
+    require(!model.operandDisplay(), "New stock kept old operand");
+    GASpatialPreviewMotion rotating;
+    rotating.waypoints = {{}, {{.5, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, .2)}};
+    rotating.policy.sampling.maximumTranslationStep = .25;
+    rotating.policy.sampling.maximumRotationStepRadians = .2;
+    require(model.runPoses(cube(0, .25), rotating), "Rotating display fixture");
+    while (model.pending() && model.poseState().published == 0)
+    {
+        model.poll();
+        model.wait();
+    }
+    model.cancel();
+    drain();
+    require(model.poseState().published == 1 && model.operandDisplay() && model.operandDisplay()->sample == 0 &&
+                model.operandDisplay()->sceneRevision == model.captureMesh().revision(),
+            "Cancelled prefix displayed an uncommitted pose");
+    require(model.runPoses(cube(0, .25), rotating), "Rotating restart");
+    drain();
+    require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && model.poseState().published == 2 &&
+                model.operandDisplay()->sample == 1 &&
+                std::abs(model.operandDisplay()->model.elements[0] - std::cos(.1)) < 1e-5 &&
+                std::abs(model.operandDisplay()->model.elements[12] - .25) < 1e-5,
+            "Non-manifold rejection advanced display beyond the committed prefix");
+    require(model.load(cube(0, 2)), "Valid rotation fixture reload");
+    drain();
+    require(model.runPoses(cube(-1, 1), rotating), "Valid rotating operand");
+    drain();
+    require(model.error().empty(), "Valid rotation failed");
+    require(model.poseState().published == 3 && model.operandDisplay()->sample == 2 &&
+                std::abs(model.operandDisplay()->model.elements[0] - std::cos(.2)) < 1e-5 &&
+                std::abs(model.operandDisplay()->model.elements[12] - .5) < 1e-5,
+            "Sampled rotation model wrong");
+}
 void test()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -342,6 +443,7 @@ int main()
         resultSnapshot();
         posePreview();
         mixedPreview();
+        operandPoseDisplay();
     }
     catch (const std::exception& e)
     {

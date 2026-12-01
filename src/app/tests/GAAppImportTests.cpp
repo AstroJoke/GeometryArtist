@@ -266,6 +266,19 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
     check(window.subtractSelectedMesh(), "Generated mesh cannot be used as an operand");
     finishPreview(window);
     check(window.spatialPreviewError().isEmpty(), "Generated operand difference failed");
+    const auto operandModel = window.spatialOperandModel();
+    check(operandModel.has_value() && (*operandModel)[0] == 1 && (*operandModel)[12] == 0,
+          "Static operand overlay missing");
+    auto* showOperand = window.findChild<QAction*>("actionShowSpatialOperand");
+    check(showOperand && showOperand->isChecked(), "Operand view toggle missing");
+    const auto camera = window.spatialCameraMatrix();
+    const auto meshCount = window.displayedMeshCount();
+    showOperand->setChecked(false);
+    check(!window.spatialOperandModel() && !window.spatialPreviewPending() &&
+              window.displayedMeshCount() == meshCount && window.spatialCameraMatrix() == camera,
+          "Visibility toggle modified geometry or camera");
+    showOperand->setChecked(true);
+    check(window.spatialOperandModel() == operandModel, "Visibility toggle discarded operand mesh");
     GAHelicalMeshRequest request;
     request.profile = {{0, -.03}, {.05, 0}, {0, .03}};
     request.parameters.radius = .35;

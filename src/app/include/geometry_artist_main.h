@@ -69,6 +69,7 @@ public:
     [[nodiscard]] bool previewSelectedMesh();
     [[nodiscard]] bool subtractSelectedMesh();
     [[nodiscard]] bool subdividePreview(unsigned depth = 1);
+    [[nodiscard]] std::optional<std::array<float, 16>> spatialOperandModel() const;
     [[nodiscard]] bool spatialPreviewPending() const;
     [[nodiscard]] QString spatialPreviewError() const;
     [[nodiscard]] std::size_t displayedMeshCount() const;

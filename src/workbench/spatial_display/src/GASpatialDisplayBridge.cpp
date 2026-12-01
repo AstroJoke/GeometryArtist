@@ -1,8 +1,7 @@
 #include "GASpatialDisplayBridge.h"
 
 #include "GASpatialBooleanSession.h"
-#include "GADataStore.h"
-#include "GAMeshDataObject.h"
+#include "GASpatialMeshProjection.h"
 
 #include <algorithm>
 #include <chrono>
@@ -29,61 +28,6 @@ struct CapturedBody
     ga::spatial_scene::OctreeCell cell;
 };
 
-constexpr std::size_t CoordinateCount = 3;
-constexpr std::size_t TriangleCorners = ga::render::kTriangleVertices;
-
-std::shared_ptr<const ga::render::MeshGeometry> projectMesh(const GASpatialGeometry& geometry)
-{
-    // A temporary store serves the export contract; frames own float buffers, not data handles.
-    GADataStore store;
-    const auto handle = geometry->exportGeometry("Spatial display", store);
-    const auto mesh = std::dynamic_pointer_cast<const GAMeshDataObject>(store.access(handle));
-    if (!mesh)
-        throw std::runtime_error("Spatial display requires a triangle-mesh export");
-    const auto view = mesh->view();
-    constexpr std::size_t MaximumVertexStreams = 5; // triangles, edges and normal lines
-    constexpr auto MaximumVertices =
-        (std::numeric_limits<int>::max)() / (MaximumVertexStreams * sizeof(ga::render::MeshVertex));
-    if (view.indexCount % TriangleCorners || view.indexCount > MaximumVertices ||
-        (view.indexCount && (!view.positions || !view.indices)))
-        throw std::runtime_error("Unsupported spatial display mesh size or topology");
-    auto result = std::make_shared<ga::render::MeshGeometry>();
-    result->triangles.reserve(view.indexCount);
-    for (std::size_t i = 0; i < view.indexCount; i += TriangleCorners)
-    {
-        std::array<ga::render::MeshVertex, TriangleCorners> triangle{};
-        for (std::size_t corner = 0; corner < TriangleCorners; ++corner)
-        {
-            const auto index = view.indices[i + corner];
-            if (index >= view.vertexCount)
-                throw std::runtime_error("Invalid spatial display mesh index");
-            for (std::size_t axis = 0; axis < CoordinateCount; ++axis)
-            {
-                const auto coordinate = view.positions[index * CoordinateCount + axis];
-                if (!std::isfinite(coordinate) || std::abs(coordinate) > (std::numeric_limits<float>::max)())
-                    throw std::runtime_error("Spatial display coordinate exceeds finite float range");
-                triangle[corner].position[axis] = static_cast<float>(coordinate);
-            }
-        }
-        // Flat normals follow displayed positions; float-collapsed triangles use zero normals, not kernel
-        // edits.
-        std::array<double, CoordinateCount> a{}, b{}, normal{};
-        for (std::size_t axis = 0; axis < CoordinateCount; ++axis)
-        {
-            a[axis] = double(triangle[1].position[axis]) - triangle[0].position[axis];
-            b[axis] = double(triangle[2].position[axis]) - triangle[0].position[axis];
-        }
-        normal = {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-        const auto length = std::hypot(normal[0], normal[1], normal[2]);
-        for (auto& vertex : triangle)
-        {
-            for (std::size_t axis = 0; axis < CoordinateCount; ++axis)
-                vertex.normal[axis] = length > 0 ? static_cast<float>(normal[axis] / length) : 0;
-            result->triangles.push_back(vertex);
-        }
-    }
-    return result;
-}
 } // namespace
 
 struct GASpatialDisplayResult::State
@@ -183,7 +127,7 @@ GASpatialDisplayResult GASpatialDisplayBridge::prepare(const GASpatialDisplayReq
             ++output->statistics.reused;
         else
         {
-            mesh = projectMesh(captured.body.geometry);
+            mesh = gaProjectSpatialMesh(captured.body.geometry);
             ++output->statistics.exported;
         }
         output->statistics.vertices += mesh->triangles.size();

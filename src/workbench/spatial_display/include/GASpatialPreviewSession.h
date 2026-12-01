@@ -2,6 +2,7 @@
 
 #include "GASpatialPoseSession.h"
 #include "GASpatialDisplayBridge.h"
+#include "GASpatialOperandDisplay.h"
 #include "GASpatialMeshSnapshot.h"
 
 // The request owns its coordinate path and either waypoints or explicit operations.
@@ -52,7 +53,8 @@ class GASpatialPreviewSession
 public:
     GASpatialPreviewSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
                             GASpatialSessionPolicy policy = {}, ga::session::Wakeup wakeup = {},
-                            std::shared_ptr<const IGASpatialMotionBackend> motion = {});
+                            std::shared_ptr<const IGASpatialMotionBackend> motion = {},
+                            GASpatialPreviewDisplayPolicy displayPolicy = {});
     ~GASpatialPreviewSession();
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
@@ -65,6 +67,8 @@ public:
     void wait();   // For headless consumers draining background work.
     void cancel(); // Keep published work and discard unfinished operations.
     bool pending() const;
+    std::optional<GASpatialOperandDisplay> operandDisplay() const;
+    std::string operandDisplayError() const;
     GASpatialMeshSnapshot captureMesh() const;
     ga::render::MeshFrame frame() const;
     std::optional<ga::spatial_scene::Bounds> bounds() const;
