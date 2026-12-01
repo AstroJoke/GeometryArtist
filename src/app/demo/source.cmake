@@ -19,3 +19,6 @@ set(GA_RANDOM_DEMO_TEST_SOURCES tests/GARandomDemoTests.cpp)
 
 set(GA_DEMO_REPLAY_WORKFLOW_TEST_SOURCES tests/GADemoReplayWorkflowTests.cpp)
 set(GA_DEMO_PREPARATION_TEST_SOURCES tests/GADemoPreparationTests.cpp)
+
+set(GA_DEMO_REPLAY_CLI_SOURCES src/GADemoReplayMain.cpp)
+set(GA_DEMO_REPLAY_CLI_TEST_SCRIPT ${CMAKE_CURRENT_LIST_DIR}/tests/GADemoReplayCliTests.cmake)

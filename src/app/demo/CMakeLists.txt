@@ -102,3 +102,30 @@ if(BUILD_TESTING AND TARGET gaCgalSpatialMotion)
     add_test(NAME ga.app.demo_preparation COMMAND gaDemoPreparationTests)
     set_tests_properties(ga.app.demo_preparation PROPERTIES TIMEOUT 60)
 endif()
+
+option(GA_BUILD_DEMO_REPLAY_CLI "Build the Qt-free replay command" ON)
+if(GA_BUILD_DEMO_REPLAY_CLI AND TARGET gaCgalSpatialMotion AND TARGET gaCgalSpatialGeometry)
+    add_executable(gaDemoReplayCli ${GA_DEMO_REPLAY_CLI_SOURCES})
+    set_target_properties(gaDemoReplayCli PROPERTIES OUTPUT_NAME GeometryArtist_Replay CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+    target_compile_features(gaDemoReplayCli PRIVATE cxx_std_20)
+    target_link_libraries(gaDemoReplayCli PRIVATE gaRandomDemo GeometryArtist::CgalSpatialGeometry GeometryArtist::CgalSpatialMotion)
+    if(WIN32)
+        target_compile_definitions(gaDemoReplayCli PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        target_link_libraries(gaDemoReplayCli PRIVATE shell32)
+        # The standalone consumer can place GADataCore.dll away from the executable.
+        add_custom_command(TARGET gaDemoReplayCli POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_FILE:GeometryArtist::DataCore> $<TARGET_FILE_DIR:gaDemoReplayCli>
+            VERBATIM)
+    endif()
+    if(MSVC)
+        target_compile_options(gaDemoReplayCli PRIVATE /utf-8)
+    endif()
+    if(BUILD_TESTING)
+        add_test(NAME ga.app.replay_cli COMMAND ${CMAKE_COMMAND}
+            -DREPLAY_CLI=$<TARGET_FILE:gaDemoReplayCli>
+            -DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/replay-cli-fixtures
+            -P ${GA_DEMO_REPLAY_CLI_TEST_SCRIPT})
+        set_tests_properties(ga.app.replay_cli PROPERTIES TIMEOUT 120)
+    endif()
+endif()
