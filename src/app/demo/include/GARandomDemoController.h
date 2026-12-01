@@ -8,12 +8,14 @@
 class GARandomDemoController : public IGADemoRun
 {
 public:
-    explicit GARandomDemoController(GASpatialPreviewSession& preview)
-        : execution_(preview)
+    explicit GARandomDemoController(GASpatialPreviewSession& preview, ga::session::Wakeup wakeup = {})
+        : execution_(preview, std::move(wakeup))
     {
     }
     bool start(GARandomDemoSettings settings = {});
     bool replay(std::string_view text);
+    bool replayFile(std::filesystem::path path);
+    bool loading() const noexcept { return execution_.loading(); }
     bool hasAcceptedRecipe() const noexcept
     {
         return lastAccepted_.has_value();
@@ -24,10 +26,7 @@ public:
     {
         return execution_.report();
     }
-    void advance()
-    {
-        execution_.advance();
-    }
+    void advance();
     void cancel()
     {
         execution_.cancel();
@@ -49,4 +48,6 @@ private:
     bool accept(const std::function<GARandomDemoRecipe()>& makeRecipe, bool replayed);
     GACuttingDemoController execution_;
     std::optional<GARandomDemoRecipe> lastAccepted_;
+    // Only read the worker's recipe after the execution controller publishes it.
+    std::shared_ptr<GARandomDemoRecipe> loading_;
 };

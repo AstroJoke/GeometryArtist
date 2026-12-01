@@ -1,6 +1,7 @@
 #include "GARandomDemoRecipe.h"
 
 #include "GAMeshDataObject.h"
+#include "GADemoReplayInput.h"
 
 #include <algorithm>
 #include <charconv>
@@ -71,7 +72,7 @@ template <class T> T unsignedValue(std::istream& in)
     require(parsed.ec == std::errc{} && parsed.ptr == token.data() + token.size(), "Invalid replay integer");
     return result;
 }
-std::shared_ptr<const GADataObject> readMesh(std::istream& in)
+std::shared_ptr<const GADataObject> readMesh(std::istream& in, std::stop_token token)
 {
     const auto vertices = unsignedValue<std::size_t>(in), indices = unsignedValue<std::size_t>(in);
     require(vertices > 0 && vertices <= MaximumVertices && indices > 0 && indices <= MaximumIndices && indices % 3 == 0,
@@ -80,10 +81,12 @@ std::shared_ptr<const GADataObject> readMesh(std::istream& in)
     std::vector<std::uint32_t> faces(indices);
     for (auto& v : points)
     {
+        ga::demo::checkReplayCancelled(token);
         require(bool(in >> v) && std::isfinite(v), "Invalid replay vertex");
     }
     for (auto& v : faces)
     {
+        ga::demo::checkReplayCancelled(token);
         v = unsignedValue<std::uint32_t>(in);
         require(v < vertices, "Invalid replay index");
     }
@@ -185,8 +188,9 @@ std::string gaRandomDemoReplay(const GARandomDemoRecipe& recipe)
     require(text.size() <= GAMaximumRandomReplayBytes, "Replay too large");
     return text;
 }
-GARandomDemoRecipe gaReadRandomDemoReplay(std::string_view text)
+GARandomDemoRecipe gaReadRandomDemoReplay(std::string_view text, std::stop_token token)
 {
+    ga::demo::checkReplayCancelled(token);
     require(text.size() <= GAMaximumRandomReplayBytes, "Replay too large");
     std::istringstream in{std::string(text)};
     in.imbue(std::locale::classic());
@@ -200,15 +204,16 @@ GARandomDemoRecipe gaReadRandomDemoReplay(std::string_view text)
     require(bool(in >> p.translationStep >> p.translationLimit >> p.rotationDegrees), "Invalid replay settings");
     validate(p);
     expect(in, "STOCK");
-    result.stock = readMesh(in);
+    result.stock = readMesh(in, token);
     expect(in, "TOOL");
-    result.operand = readMesh(in);
+    result.operand = readMesh(in, token);
     expect(in, "POSES");
     result.motion.policy.mode = GASpatialPoseSequenceMode::IndependentPlacements;
     result.motion.policy.maximumSamples = p.poses;
     result.motion.waypoints.reserve(p.poses);
     for (std::size_t i = 0; i < p.poses; ++i)
     {
+        ga::demo::checkReplayCancelled(token);
         ga::coordinates::RigidPose pose;
         auto& t = pose.translation;
         auto& q = pose.rotation;
@@ -220,4 +225,9 @@ GARandomDemoRecipe gaReadRandomDemoReplay(std::string_view text)
     in >> std::ws;
     require(in.eof(), "Unexpected replay trailing data");
     return result;
+}
+
+GARandomDemoRecipe gaReadRandomDemoReplayFile(const std::filesystem::path& path, std::stop_token token)
+{
+    return gaReadRandomDemoReplay(ga::demo::readReplayText(path, GAMaximumRandomReplayBytes, token), token);
 }

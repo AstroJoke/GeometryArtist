@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <locale>
@@ -196,6 +198,59 @@ void cuts()
           "Replay report lost the stored seed or recorded planning");
     check(preview.poseState().published == settings.poses && vertices(preview.frame()) == reference,
           "Replayed CGAL cuts differ from the original");
+    struct ReplayFile
+    {
+        std::filesystem::path path =
+            std::filesystem::temp_directory_path() /
+            ("ga-random-replay-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+             ".garandom");
+        ~ReplayFile()
+        {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+        void write(std::string_view value)
+        {
+            std::ofstream out(path, std::ios::binary);
+            out << value;
+            check(bool(out), "Replay fixture write failed");
+        }
+    } file;
+    file.write(accepted);
+    check(gaRandomDemoReplay(gaReadRandomDemoReplayFile(file.path)) == accepted, "File parser changed old format");
+    std::stop_source stop;
+    stop.request_stop();
+    bool cancelled = false;
+    try
+    {
+        (void)gaReadRandomDemoReplay(accepted, stop.get_token());
+    }
+    catch (const std::runtime_error&)
+    {
+        cancelled = true;
+    }
+    check(cancelled, "Random parser ignored stop token");
+    std::filesystem::resize_file(file.path, GAMaximumRandomReplayBytes + 1);
+    bool oversized = false;
+    try
+    {
+        (void)gaReadRandomDemoReplayFile(file.path);
+    }
+    catch (const std::invalid_argument&)
+    {
+        oversized = true;
+    }
+    check(oversized, "Random file ignored smaller byte budget");
+    file.write(accepted);
+    check(demo.replayFile(file.path), "Background random replay rejected");
+    check(!demo.replayFile(file.path) && !demo.start(settings), "Background random accepted concurrent request");
+    drain();
+    check(vertices(preview.frame()) == reference && demo.replayText() == accepted,
+          "Background random replay changed geometry or actual input");
+    check(demo.report().status == GADemoRunStatus::Completed &&
+              std::get<std::uint64_t>(demo.report().metadata.parameters.at("seed")) == settings.seed &&
+              demo.report().phaseWallMs[static_cast<std::size_t>(GADemoRunStage::Recipe)],
+          "Background random metadata/timing lost");
 }
 #endif
 } // namespace

@@ -19,7 +19,6 @@
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
 #include "GARandomDemoController.h"
-#include <QFile>
 #include "GAQtPoseCutDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
@@ -222,8 +221,8 @@ void geomart::GeometryArtistMain::treatGUI()
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
     impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
-    impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, std::move(wakeup));
-    impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview);
+    impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, wakeup);
+    impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview, std::move(wakeup));
     impl_->sphereDemo = std::make_unique<GASphereDemoController>(*impl_->preview);
     impl_->poseProgress = new QProgressBar(this);
     impl_->poseProgress->setObjectName("poseCutProgress");
@@ -799,7 +798,10 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
         }
         if (impl_->randomDemo->active())
         {
+            const bool wasLoading = impl_->randomDemo->loading();
             impl_->randomDemo->advance();
+            if (!wasLoading && impl_->randomDemo->loading())
+                impl_->fitNextPublication = true;
             if (impl_->randomDemo->cutting())
                 impl_->poseProgress->show();
             if (!impl_->randomDemo->error().empty())
@@ -850,27 +852,12 @@ bool geomart::GeometryArtistMain::replayRandomDemo(const QString& path)
 {
     if (path.isEmpty() || spatialPreviewPending())
         return false;
-    QFile file(path);
-    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
-    {
-        statusBar()->showMessage(tr("Cannot open random replay file."));
+    if (!impl_->randomDemo->replayFile(QFileInfo(path).filesystemFilePath()))
         return false;
-    }
-    // Limit the read itself in case the file grows after it is opened.
-    const auto bytes = file.read(GAMaximumRandomReplayBytes + 1);
-    if (file.error() != QFileDevice::NoError || bytes.size() > qint64(GAMaximumRandomReplayBytes))
-    {
-        statusBar()->showMessage(tr("Cannot read random replay within the file size limit."));
-        return false;
-    }
-    if (!impl_->randomDemo->replay({bytes.constData(), static_cast<std::size_t>(bytes.size())}))
-    {
-        statusBar()->showMessage(QString::fromStdString(impl_->randomDemo->error()));
-        return false;
-    }
-    impl_->fitNextPublication = true;
     impl_->lastDemo = impl_->randomDemo.get();
+    impl_->fitNextPublication = false;
     impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Loading random replay in the background..."));
     return true;
 }
 

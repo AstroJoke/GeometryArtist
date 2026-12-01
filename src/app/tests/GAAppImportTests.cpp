@@ -243,9 +243,25 @@ void checkRandomReplayFile(const QString& directory)
     finishPreview(fresh);
     check(fresh.publishedPoseCount() == 3 && fresh.displayedMeshCount() == window.displayedMeshCount(),
           "File replay did not publish the saved run");
+    check(fresh.exportRandomReplay(path) && read() == bytes, "Background replay changed the saved input");
     fixture(path, "broken");
-    check(!fresh.replayRandomDemo(path) && !fresh.spatialPreviewPending(), "Invalid file queued geometry work");
-    check(fresh.exportRandomReplay(path) && read() == bytes, "Rejected replay lost the last accepted input");
+    check(fresh.replayRandomDemo(path), "Malformed file rejected before background loading");
+    finishPreview(fresh);
+    check(fresh.publishedPoseCount() == 3 && !fresh.exportRandomReplay(path) && read() == "broken",
+          "Failed replay changed the preview or exported stale inputs");
+    const auto report = directory + "/failed-random.json";
+    check(fresh.exportDemoReport(report) && QJsonDocument::fromJson(readDemoFile(report)).object().value("status") == "failed",
+          "Random file failure was not reported");
+    fixture(path, bytes);
+    check(fresh.replayRandomDemo(path), "Random replay restart rejected");
+    auto* stop = fresh.findChild<QAction*>("actionReset");
+    check(stop, "Missing Stop action");
+    stop->trigger();
+    finishPreview(fresh);
+    check(fresh.publishedPoseCount() == 3 && !fresh.exportRandomReplay(path), "Stopped replay published input");
+    check(fresh.replayRandomDemo(path), "Restart after cancellation rejected");
+    finishPreview(fresh);
+    check(fresh.exportRandomReplay(path) && read() == bytes, "Restart failed to restore the actual inputs");
 }
 
 void checkRandomMenu(const QString& directory)
