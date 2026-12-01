@@ -13,6 +13,10 @@ public:
     }
     bool start(GARandomDemoSettings settings = {});
     bool replay(std::string_view text);
+    bool hasAcceptedRecipe() const noexcept
+    {
+        return lastAccepted_.has_value();
+    }
     std::string replayText() const;
     void advance()
     {

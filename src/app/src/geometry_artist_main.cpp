@@ -284,6 +284,97 @@ void geomart::GeometryArtistMain::treatAction()
                 if (const auto settings = gaRequestPoseCut(this))
                     (void)runSelectedPoseCut(*settings);
             });
+    auto* random = new QAction(tr("Run random pose demo..."), this);
+    random->setObjectName("actionRunRandomDemo");
+    ui_->menuEdit->addAction(random);
+    connect(random, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                {
+                    statusBar()->showMessage(tr("Wait for the current operation."));
+                    return;
+                }
+                GARandomDemoSettings settings;
+                QDialog dialog(this);
+                dialog.setObjectName("randomPoseDialog");
+                dialog.setWindowTitle(tr("Random pose demo"));
+                QFormLayout layout(&dialog);
+                QLabel note(tr("Replaces the preview with a cube and cuts it at each pose.\n"
+                               "Export the replay to save the stock, cutter, and poses."));
+                layout.addRow(&note);
+                QDoubleSpinBox seed;
+                seed.setObjectName("randomSeed");
+                seed.setDecimals(0);
+                seed.setRange(0, std::numeric_limits<std::uint32_t>::max());
+                seed.setValue(settings.seed);
+                layout.addRow(tr("Seed"), &seed);
+                QSpinBox count;
+                count.setObjectName("randomPoses");
+                count.setRange(1, GARandomDemoSettings::MaximumPoses);
+                count.setValue(static_cast<int>(settings.poses));
+                layout.addRow(tr("Poses"), &count);
+                QSpinBox depth;
+                depth.setObjectName("randomDepth");
+                depth.setRange(0, GARandomDemoSettings::MaximumPartitionDepth);
+                depth.setValue(settings.partitionDepth);
+                layout.addRow(tr("Octree depth"), &depth);
+                QDoubleSpinBox rotation;
+                rotation.setObjectName("randomRotation");
+                rotation.setRange(0, 180);
+                rotation.setValue(settings.rotationDegrees);
+                layout.addRow(tr("Maximum local rotation (degrees)"), &rotation);
+                QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+                layout.addRow(&buttons);
+                connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+                connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+                if (dialog.exec() != QDialog::Accepted)
+                    return;
+                settings.seed = static_cast<std::uint32_t>(seed.value());
+                settings.poses = static_cast<std::size_t>(count.value());
+                settings.partitionDepth = static_cast<unsigned>(depth.value());
+                settings.rotationDegrees = rotation.value();
+                (void)runRandomDemo(settings);
+            });
+    auto* replay = new QAction(tr("Run random replay..."), this);
+    replay->setObjectName("actionReplayRandomDemo");
+    ui_->menuEdit->addAction(replay);
+    connect(replay, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                {
+                    statusBar()->showMessage(tr("Wait for the current operation."));
+                    return;
+                }
+                const auto path = QFileDialog::getOpenFileName(this, tr("Run random replay (replaces preview)"), {},
+                                                               tr("GA random replay (*.garandom)"));
+                if (!path.isEmpty())
+                    (void)replayRandomDemo(path);
+            });
+    auto* saveRandom = new QAction(tr("Export last random replay..."), this);
+    saveRandom->setObjectName("actionExportRandomReplay");
+    ui_->menuFile->addAction(saveRandom);
+    connect(saveRandom, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                {
+                    statusBar()->showMessage(tr("Finish or stop the current operation first."));
+                    return;
+                }
+                if (!impl_->randomDemo->hasAcceptedRecipe())
+                {
+                    statusBar()->showMessage(tr("Run or replay a random demo before exporting."));
+                    return;
+                }
+                QFileDialog dialog(this, tr("Export last random replay"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilter(tr("GA random replay (*.garandom)"));
+                dialog.setDefaultSuffix("garandom");
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportRandomReplay(dialog.selectedFiles().front());
+            });
     auto* bunny = new QAction(tr("Run Bunny demo..."), this);
     bunny->setObjectName("actionRunBunnyDemo");
     ui_->menuEdit->addAction(bunny);

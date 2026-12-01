@@ -2,6 +2,8 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include "GARandomDemoRecipe.h"
+#include <limits>
 #include <optional>
 #include <QCheckBox>
 #include <QComboBox>
@@ -122,6 +124,104 @@ void checkRandomReplayFile(const QString& directory)
     fixture(path, "broken");
     check(!fresh.replayRandomDemo(path) && !fresh.spatialPreviewPending(), "Invalid file queued geometry work");
     check(fresh.exportRandomReplay(path) && read() == bytes, "Rejected replay lost the last accepted input");
+}
+
+void checkRandomMenu(const QString& directory)
+{
+    geomart::GeometryArtistMain window;
+    auto* run = window.findChild<QAction*>("actionRunRandomDemo");
+    auto* replay = window.findChild<QAction*>("actionReplayRandomDemo");
+    auto* save = window.findChild<QAction*>("actionExportRandomReplay");
+    auto* edit = window.findChild<QMenu*>("menuEdit");
+    auto* file = window.findChild<QMenu*>("menuFile");
+    check(run && replay && save && edit && file && edit->actions().contains(run) && edit->actions().contains(replay) &&
+              file->actions().contains(save), "Missing random demo menu entries");
+
+    const auto chooseSettings = [&](bool accept)
+    {
+        bool correct = false;
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto* seed = dialog->findChild<QDoubleSpinBox*>("randomSeed");
+            auto* poses = dialog->findChild<QSpinBox*>("randomPoses");
+            auto* depth = dialog->findChild<QSpinBox*>("randomDepth");
+            auto* rotation = dialog->findChild<QDoubleSpinBox*>("randomRotation");
+            const GARandomDemoSettings defaults;
+            correct = seed && poses && depth && rotation && seed->value() == defaults.seed &&
+                      seed->decimals() == 0 && seed->minimum() == 0 &&
+                      seed->maximum() == std::numeric_limits<std::uint32_t>::max() &&
+                      poses->value() == defaults.poses && poses->minimum() == 1 &&
+                      poses->maximum() == GARandomDemoSettings::MaximumPoses &&
+                      depth->value() == defaults.partitionDepth && depth->minimum() == 0 &&
+                      depth->maximum() == GARandomDemoSettings::MaximumPartitionDepth &&
+                      rotation->value() == defaults.rotationDegrees && rotation->minimum() == 0 &&
+                      rotation->maximum() == 180;
+            if (!correct || !accept)
+            {
+                dialog->reject();
+                return;
+            }
+            seed->setValue(seed->maximum());
+            poses->setValue(2);
+            depth->setValue(0);
+            rotation->setValue(27.5);
+            dialog->accept();
+        });
+        run->trigger();
+        check(correct, "Incorrect random demo parameter controls");
+    };
+    chooseSettings(false);
+    check(!window.spatialPreviewPending() && window.displayedMeshCount() == 0, "Cancelled dialog started a run");
+    save->trigger();
+    check(window.statusBar()->currentMessage().contains("before exporting"), "Empty session offered an export");
+    chooseSettings(true);
+    check(window.spatialPreviewPending(), "Run menu did not start the preview");
+    for (auto* action : {run, replay, save})
+        action->trigger();
+    finishPreview(window);
+    check(window.publishedPoseCount() == 2 && window.displayedMeshCount() == 1, "Unexpected random menu result");
+
+    const QString basename = QString::fromUtf8("random-\u5207\u524a");
+    const QString path = directory + "/" + basename + ".garandom";
+    const auto chooseFile = [&](QAction* action, QFileDialog::AcceptMode mode)
+    {
+        bool correct = false;
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto* name = dialog->findChild<QLineEdit*>("fileNameEdit");
+            correct = name && dialog->acceptMode() == mode && dialog->selectedNameFilter().contains("*.garandom");
+            if (!correct)
+            {
+                dialog->reject();
+                return;
+            }
+            dialog->setDirectory(directory);
+            name->setText(mode == QFileDialog::AcceptSave ? basename : QFileInfo(path).fileName());
+            QMetaObject::invokeMethod(dialog, "accept");
+        });
+        action->trigger();
+        check(correct, "Incorrect random replay file chooser");
+    };
+    chooseFile(save, QFileDialog::AcceptSave);
+    QFile stored(path);
+    check(stored.open(QIODevice::ReadOnly), "Export menu did not append .garandom");
+    const auto recipe = gaReadRandomDemoReplay(stored.readAll().toStdString());
+    stored.close();
+    const GARandomDemoSettings defaults;
+    check(recipe.settings.seed == std::numeric_limits<std::uint32_t>::max() && recipe.settings.poses == 2 &&
+              recipe.settings.partitionDepth == 0 && recipe.settings.rotationDegrees == 27.5 &&
+              recipe.settings.translationStep == defaults.translationStep &&
+              recipe.settings.translationLimit == defaults.translationLimit, "Dialog settings changed during export");
+    chooseFile(replay, QFileDialog::AcceptOpen);
+    check(window.spatialPreviewPending(), "Replay menu did not start a run");
+    finishPreview(window);
+    check(window.publishedPoseCount() == 2 && window.spatialPreviewError().isEmpty(), "Replay menu failed");
 }
 
 void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
@@ -633,6 +733,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     preview->trigger(); // Destroy the receiver with a pending wakeup.
 #else
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
+    check(!window.findChild<QAction*>("actionRunRandomDemo") && !window.findChild<QAction*>("actionReplayRandomDemo") &&
+              !window.findChild<QAction*>("actionExportRandomReplay"), "Random actions present without a preview");
     check(!window.findChild<QAction*>("actionRunBunnyDemo"), "Bunny command present without preview");
     check(!window.findChild<QAction*>("actionRunSphereDemo"), "Sphere command present without preview");
     check(!window.findChild<QAction*>("actionRunPoseCut"), "Pose command present without a preview");
@@ -649,6 +751,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--random-window"))
+        {
+            checkRandomMenu(temporary.path());
+            return 0;
+        }
         if (application.arguments().contains("--random-replay-file"))
         {
             checkRandomReplayFile(temporary.path());
