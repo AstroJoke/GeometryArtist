@@ -1,5 +1,6 @@
-set(GA_CUTTING_DEMO_HEADERS include/GACuttingDemoController.h include/GADemoRunReport.h)
-set(GA_CUTTING_DEMO_SOURCES src/GACuttingDemoController.cpp src/GADemoRunReport.cpp)
+set(GA_CUTTING_DEMO_HEADERS include/GACuttingDemoController.h include/GADemoRunReport.h include/GADemoReplay.h)
+set(GA_CUTTING_DEMO_SOURCES src/GACuttingDemoController.cpp src/GADemoRunReport.cpp src/GADemoReplay.cpp)
+set(GA_DEMO_REPLAY_TEST_SOURCES tests/GADemoReplayTests.cpp)
 set(GA_DEMO_RUN_REPORT_TEST_SOURCES tests/GADemoRunReportTests.cpp)
 
 set(GA_SPHERE_DEMO_HEADERS include/GASphereDemoRecipe.h include/GASphereDemoController.h)

@@ -1,4 +1,5 @@
 #include "GABunnyDemoController.h"
+#include "GADemoReplay.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 
@@ -80,6 +81,10 @@ void verify(const GAMeshCarvingRecipe& recipe)
 }
 void verifyPrefix(GAMeshCarvingRecipe recipe)
 {
+    const auto text = gaDemoReplay({recipe.stock, recipe.operand, recipe.motion, 0, {"bunny", {}}});
+    auto restored = gaReadDemoReplay(text);
+    check(restored.motion.operations.size() == recipe.motion.operations.size() && gaDemoReplay(restored) == text,
+          "Bunny plan changed during replay round trip");
     GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
                                     std::make_shared<GACgalSpatialMotionAdapter>());
     const auto drain = [&]
@@ -91,11 +96,11 @@ void verifyPrefix(GAMeshCarvingRecipe recipe)
         }
         check(preview.error().empty(), "Preview failed to execute the carving recipe");
     };
-    check(preview.load(recipe.stock), "Cannot load generated stock");
+    check(preview.load(restored.stock), "Cannot load generated stock");
     drain();
     check(recipe.motion.operations.size() >= 3, "Missing carving prefix");
-    recipe.motion.operations.resize(3);
-    check(preview.runPoses(recipe.operand, std::move(recipe.motion)), "Cannot submit generated operations");
+    restored.motion.operations.resize(3);
+    check(preview.runPoses(restored.operand, std::move(restored.motion)), "Cannot submit generated operations");
     drain();
     const auto state = preview.poseState();
     check(state.status == GASpatialPreviewPoseStatus::Completed && state.published == 3 &&

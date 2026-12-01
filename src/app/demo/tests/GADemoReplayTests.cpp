@@ -1,0 +1,172 @@
+#include "GADemoReplay.h"
+#include "GAMeshDataObject.h"
+#include "GARandomDemoRecipe.h"
+#include "GASphereDemoRecipe.h"
+#ifdef GA_TEST_REPLAY_CGAL
+#include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialMotionAdapter.h"
+#endif
+
+#include <algorithm>
+#include <array>
+#include <iostream>
+#include <limits>
+#include <locale>
+#include <stdexcept>
+
+namespace
+{
+void check(bool ok, const char* message)
+{
+    if (!ok)
+        throw std::runtime_error(message);
+}
+
+template <class F> void rejected(F action)
+{
+    try
+    {
+        action();
+    }
+    catch (const std::invalid_argument&)
+    {
+        return;
+    }
+    throw std::runtime_error("Invalid replay accepted");
+}
+
+void checkMesh(const std::shared_ptr<const GADataObject>& original, const std::shared_ptr<const GADataObject>& copy)
+{
+    const auto a = dynamic_cast<const GAMeshDataObject&>(*original).view();
+    const auto b = dynamic_cast<const GAMeshDataObject&>(*copy).view();
+    check(a.vertexCount == b.vertexCount && a.indexCount == b.indexCount &&
+              std::equal(a.positions, a.positions + 3 * a.vertexCount, b.positions) &&
+              std::equal(a.indices, a.indices + a.indexCount, b.indices), "Replay changed mesh geometry");
+}
+
+GACuttingDemoRecipe mixedRecipe()
+{
+    auto recipe = gaSphereDemoRecipe({1, 0});
+    recipe.metadata.scenario = "mixed";
+    const auto poses = std::move(recipe.motion.waypoints);
+    recipe.motion.waypoints.clear();
+    recipe.motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    recipe.motion.operations = {
+        {poses[0], GASpatialMotionOperation::Placement, {}},
+        {poses[1], GASpatialMotionOperation::ConvexTranslation, {.12345678901234567, 0, 0}}};
+    return recipe;
+}
+
+struct Comma : std::numpunct<char>
+{
+    char do_decimal_point() const override { return ','; }
+};
+
+void format()
+{
+    const auto sphere = gaSphereDemoRecipe();
+    const auto random = gaRandomDemoRecipe({.seed = 123, .poses = 3});
+    GACuttingDemoRecipe randomCuts{random.stock, random.operand, random.motion, random.settings.partitionDepth,
+                                   {"random", {{"seed", std::uint64_t(random.settings.seed)}}}};
+    randomCuts.motion.waypoints[0].rotation = {0, 0, 0, 2};
+    randomCuts.metadata.parameters["label"] = std::string("quoted \"mesh\" with \\ and\na newline");
+    randomCuts.metadata.parameters["limit"] = std::numeric_limits<std::uint64_t>::max();
+    randomCuts.metadata.parameters["flag"] = false;
+    for (const auto* recipe : std::array<const GACuttingDemoRecipe*, 2>{&sphere, &randomCuts})
+    {
+        const auto text = gaDemoReplay(*recipe);
+        const auto old = std::locale();
+        std::locale::global(std::locale(old, new Comma));
+        const auto copy = gaReadDemoReplay(text);
+        const auto canonical = gaDemoReplay(copy);
+        std::locale::global(old);
+        check(text.starts_with("GA_CUTTING_DEMO 1\n") && canonical == text &&
+                  recipe->metadata.scenario == copy.metadata.scenario && recipe->metadata.parameters == copy.metadata.parameters &&
+                  recipe->partitionDepth == copy.partitionDepth && copy.motion.waypoints.size() == recipe->motion.waypoints.size(),
+              "Independent placement replay changed");
+        checkMesh(recipe->stock, copy.stock);
+        checkMesh(recipe->operand, copy.operand);
+    }
+    check(gaReadDemoReplay(gaDemoReplay(randomCuts)).motion.waypoints.front().rotation.w == 2,
+          "Replay normalized a stored quaternion");
+    const auto mixed = mixedRecipe();
+    const auto text = gaDemoReplay(mixed);
+    const auto restored = gaReadDemoReplay(text);
+    check(restored.motion.operations.size() == 2 &&
+              restored.motion.operations[1].operation == GASpatialMotionOperation::ConvexTranslation &&
+              restored.motion.operations[1].translation.x == .12345678901234567 && gaDemoReplay(restored) == text,
+          "Explicit operation order or submitted displacement changed");
+
+    const auto corrupt = [&](std::string_view field, std::string_view replacement)
+    {
+        auto bad = text;
+        bad.replace(bad.find(field), field.size(), replacement);
+        rejected([&] { (void)gaReadDemoReplay(bad); });
+    };
+    corrupt("GA_CUTTING_DEMO 1", "GA_CUTTING_DEMO 2");
+    corrupt("STOCK\n8 36", "STOCK\n4097 36");
+    corrupt("0 2 1\n", "8 2 1\n");
+    corrupt("OPERATIONS 2 32", "OPERATIONS 100001 100001");
+    corrupt("OPERATIONS 2 32", "OPERATIONS 2 1");
+    corrupt("T ", "X ");
+    corrupt("\nP ", "\nP 0 0 0 0 0 0 0 ");
+    corrupt("END", "END extra");
+    rejected([&] { (void)gaReadDemoReplay(text.substr(0, text.size() / 2)); });
+    auto invalid = mixed;
+    invalid.motion.operations[0].translation.x = 1;
+    rejected([&] { (void)gaDemoReplay(invalid); });
+    invalid = sphere;
+    invalid.motion.parentToScene.from = {1};
+    rejected([&] { (void)gaDemoReplay(invalid); });
+    invalid = sphere;
+    invalid.motion.policy.sampling.maximumTranslationStep *= 2;
+    rejected([&] { (void)gaDemoReplay(invalid); });
+}
+
+#ifdef GA_TEST_REPLAY_CGAL
+std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe)
+{
+    GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
+                                    std::make_shared<GACgalSpatialMotionAdapter>());
+    GACuttingDemoController controller(preview);
+    check(controller.start([&] { return recipe; }), "Replay fixture rejected");
+    while (controller.active() || preview.pending())
+    {
+        preview.poll();
+        controller.advance();
+        preview.wait();
+    }
+    check(controller.report().status == GADemoRunStatus::Completed &&
+              preview.poseState().published == recipe.motion.waypoints.size() + recipe.motion.operations.size(),
+          "Replay did not publish all cuts");
+    std::vector<std::array<float, 3>> points;
+    for (const auto& mesh : preview.frame().meshes)
+        for (const auto& vertex : mesh.geometry->triangles)
+            points.push_back({vertex.position[0], vertex.position[1], vertex.position[2]});
+    std::sort(points.begin(), points.end());
+    check(!points.empty(), "Empty cut result");
+    return points;
+}
+#endif
+} // namespace
+
+int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
+{
+    try
+    {
+#ifdef GA_TEST_REPLAY_CGAL
+        if (argc == 2 && std::string_view(argv[1]) == "--cuts")
+        {
+            for (const auto& recipe : {gaSphereDemoRecipe({1, 0}), mixedRecipe()})
+                check(cut(recipe) == cut(gaReadDemoReplay(gaDemoReplay(recipe))), "Replay produced different geometry");
+            return 0;
+        }
+#endif
+        format();
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
