@@ -62,6 +62,15 @@ if(CMAKE_GENERATOR MATCHES "Visual Studio")
 endif()
 
 if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
+    if(TARGET gaQtRhiMeshRender)
+        set(bunnyMesh "${CMAKE_CURRENT_SOURCE_DIR}/../../assets/bunny/stanford_bunny_sealed.off")
+        set(bunnyDirectory "$<TARGET_FILE_DIR:GeometryArtist_Main>/resources/bunny")
+        add_custom_target(gaBunnyWindowResource
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${bunnyDirectory}"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${bunnyMesh}" "${bunnyDirectory}"
+            DEPENDS "${bunnyMesh}"
+            VERBATIM)
+    endif()
     if(BUILD_TESTING)
         add_executable(gaAppImportTests ${APP_IMPORT_TEST_SOURCES} ${APP_WINDOW_SOURCES} ${APP_HEADERS} ${APP_UI_FILES})
         target_include_directories(gaAppImportTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
@@ -73,6 +82,8 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
             add_test(NAME ga.app.import COMMAND gaAppImportTests)
         endif()
         if(TARGET gaQtRhiMeshRender)
+            add_test(NAME ga.app.bunny_window COMMAND gaAppImportTests --bunny-window)
+            set_tests_properties(ga.app.bunny_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
             add_test(NAME ga.app.sphere_window COMMAND gaAppImportTests --sphere-window)
             set_tests_properties(ga.app.sphere_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
         endif()
@@ -91,7 +102,8 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
             endif()
             if(TARGET gaQtRhiMeshRender)
                 target_compile_definitions(${appTarget} PRIVATE GA_APP_SPATIAL_PREVIEW)
-                target_link_libraries(${appTarget} PRIVATE gaSphereDemo GeometryArtist::WorkbenchSpatialDisplay
+                add_dependencies(${appTarget} gaBunnyWindowResource)
+                target_link_libraries(${appTarget} PRIVATE gaBunnyDemo gaSphereDemo GeometryArtist::WorkbenchSpatialDisplay
                     GeometryArtist::CgalSpatialMotion GeometryArtist::CgalSpatialGeometry
                     GeometryArtist::QtRhiMeshRender GeometryArtist::VisualizationCore)
             endif()

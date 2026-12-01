@@ -12,6 +12,7 @@
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+#include "GABunnyDemoController.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
@@ -20,6 +21,12 @@
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
 #include "GASpatialPoseReportWriter.h"
+#include <QCheckBox>
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
+#include <QSpinBox>
 #include <QSaveFile>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -107,6 +114,7 @@ public:
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<GASpatialPreviewSession> preview;
+    std::unique_ptr<GABunnyDemoController> bunnyDemo;
     std::unique_ptr<GASphereDemoController> sphereDemo;
     GAOrbitCamera camera;
     QPointF dragPosition;
@@ -140,6 +148,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->bunnyDemo.reset();
     impl_->sphereDemo.reset();
     impl_->preview.reset(); // Join workers while the queued-event receiver is still alive.
 #endif
@@ -195,8 +204,9 @@ void geomart::GeometryArtistMain::treatGUI()
             Qt::QueuedConnection);
     };
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
-        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, std::move(wakeup),
+        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, wakeup,
         std::make_shared<GACgalSpatialMotionAdapter>());
+    impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, std::move(wakeup));
     impl_->sphereDemo = std::make_unique<GASphereDemoController>(*impl_->preview);
     impl_->poseProgress = new QProgressBar(this);
     impl_->poseProgress->setObjectName("poseCutProgress");
@@ -269,6 +279,65 @@ void geomart::GeometryArtistMain::treatAction()
                 if (const auto settings = gaRequestPoseCut(this))
                     (void)runSelectedPoseCut(*settings);
             });
+    auto* bunny = new QAction(tr("Run Bunny demo..."), this);
+    bunny->setObjectName("actionRunBunnyDemo");
+    ui_->menuEdit->addAction(bunny);
+    connect(bunny, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                {
+                    statusBar()->showMessage(tr("Wait for the current operation."));
+                    return;
+                }
+                const GABunnyRunSettings defaults;
+                QDialog dialog(this);
+                dialog.setObjectName("bunnyRunDialog");
+                dialog.setWindowTitle(tr("Bunny carving demo"));
+                QFormLayout layout(&dialog);
+                QLabel explanation(
+                    tr("Planning replaces the preview with new stock when it succeeds.\n"
+                       "Bunny scan courtesy of Stanford University Computer Graphics Laboratory."));
+                layout.addRow(&explanation);
+                QComboBox detail;
+                detail.setObjectName("bunnyDetail");
+                detail.addItems({tr("Coarse"), tr("Fine")});
+                layout.addRow(tr("Detail"), &detail);
+                QSpinBox depth;
+                depth.setObjectName("bunnyDepth");
+                depth.setRange(0, GABunnyDemoSettings::MaximumPartitionDepth);
+                depth.setValue(defaults.partitionDepth);
+                layout.addRow(tr("Octree depth"), &depth);
+                QCheckBox axes;
+                axes.setObjectName("bunnyAxes");
+                axes.setChecked(defaults.threeAxes);
+                layout.addRow(tr("Alternate Z / X / Y layers (off = fixed Z)"), &axes);
+                QCheckBox cut;
+                cut.setObjectName("bunnyCut");
+                cut.setChecked(defaults.cutDuringReorientation);
+                layout.addRow(tr("Cut at rotation samples"), &cut);
+                QDoubleSpinBox angle;
+                angle.setObjectName("bunnyAngle");
+                angle.setRange(1, 90);
+                angle.setValue(defaults.rotationStepDegrees);
+                angle.setSuffix(tr(" degrees"));
+                layout.addRow(tr("Maximum rotation step"), &angle);
+                const auto updateTurnControls = [&]
+                {
+                    cut.setEnabled(axes.isChecked());
+                    angle.setEnabled(axes.isChecked() && cut.isChecked());
+                };
+                connect(&axes, &QCheckBox::toggled, &dialog, updateTurnControls);
+                connect(&cut, &QCheckBox::toggled, &dialog, updateTurnControls);
+                QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+                layout.addRow(&buttons);
+                connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+                connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+                if (dialog.exec() == QDialog::Accepted)
+                    (void)runBunnyDemo({static_cast<unsigned>(detail.currentIndex()),
+                                        static_cast<unsigned>(depth.value()), axes.isChecked(), cut.isChecked(),
+                                        angle.value()});
+            });
     auto* sphere = new QAction(tr("Run Sphere demo..."), this);
     sphere->setObjectName("actionRunSphereDemo");
     ui_->menuEdit->addAction(sphere);
@@ -308,7 +377,9 @@ void geomart::GeometryArtistMain::treatAction()
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
-                if (impl_->sphereDemo->active())
+                if (impl_->bunnyDemo->active())
+                    impl_->bunnyDemo->cancel();
+                else if (impl_->sphereDemo->active())
                     impl_->sphereDemo->cancel();
                 else
                     impl_->preview->cancel();
@@ -551,6 +622,21 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
         }
         if (!impl_->preview->pending())
             impl_->fitNextPublication = false;
+        const bool bunnyWasPlanning = impl_->bunnyDemo->planning();
+        const bool bunnyWasActive = impl_->bunnyDemo->active();
+        impl_->bunnyDemo->advance();
+        if (bunnyWasPlanning && impl_->bunnyDemo->loading())
+        {
+            impl_->fitNextPublication = true;
+            statusBar()->showMessage(tr("Preparing Bunny stock and partitions..."));
+        }
+        if (impl_->bunnyDemo->cutting())
+            impl_->poseProgress->show();
+        if (bunnyWasActive && !impl_->bunnyDemo->error().empty())
+        {
+            statusBar()->showMessage(QString::fromStdString(impl_->bunnyDemo->error()));
+            return;
+        }
         const bool demoWasActive = impl_->sphereDemo->active();
         impl_->sphereDemo->advance();
         if (impl_->sphereDemo->cutting())
@@ -571,6 +657,36 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
     catch (const std::exception& error)
     {
         statusBar()->showMessage(QString::fromUtf8(error.what()));
+    }
+}
+
+bool geomart::GeometryArtistMain::runBunnyDemo(GABunnyRunSettings settings)
+{
+    if (spatialPreviewPending())
+        return false;
+    try
+    {
+        GABunnyDemoSettings request;
+        request.partitionDepth = settings.partitionDepth;
+        request.policy = gaBunnyDetailPolicy(settings.detail);
+        request.policy.orientation =
+            settings.threeAxes ? GACarvingOrientation::ThreeAxes : GACarvingOrientation::FixedZ;
+        request.policy.cutDuringReorientation = settings.cutDuringReorientation;
+        request.policy.maximumRotationStepDegrees = settings.rotationStepDegrees;
+        const auto path = QDir(QCoreApplication::applicationDirPath()).filePath("resources/bunny/stanford_bunny_sealed.off");
+        if (!impl_->bunnyDemo->start(QFileInfo(path).filesystemFilePath(), request))
+        {
+            statusBar()->showMessage(QString::fromStdString(impl_->bunnyDemo->error()));
+            return false;
+        }
+        impl_->poseProgress->hide();
+        statusBar()->showMessage(tr("Planning Bunny cuts in the background..."));
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        statusBar()->showMessage(QString::fromUtf8(e.what()));
+        return false;
     }
 }
 
@@ -737,7 +853,7 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->preview->pending() || impl_->sphereDemo->active();
+    return impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
 {

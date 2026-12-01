@@ -3,6 +3,9 @@
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
 #include <optional>
+#include <QCheckBox>
+#include <QComboBox>
+#include <QSpinBox>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -106,6 +109,113 @@ void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
     const QImage pixels = viewport.grabFramebuffer();
     check(!pixels.isNull() && pixels.pixelColor(pixels.width() / 2, pixels.height() / 2) != pixels.pixelColor(0, 0),
           "Solid missing from the viewport framebuffer");
+}
+
+void checkBunnyEntry(const QString& directory, bool nativeWindow)
+{
+    geomart::GeometryArtistMain window;
+    if (nativeWindow)
+    {
+        window.resize(800, 600);
+        window.show();
+    }
+    auto* action = window.findChild<QAction*>("actionRunBunnyDemo");
+    auto* edit = window.findChild<QMenu*>("menuEdit");
+    auto* stop = window.findChild<QAction*>("actionReset");
+    auto* progress = window.findChild<QProgressBar*>("poseCutProgress");
+    check(action && edit && edit->actions().contains(action) && stop && progress, "Missing Bunny menu or controls");
+
+    const auto choose = [&](bool accept, GABunnyRunSettings settings = {})
+    {
+        bool defaults = false, dependencies = false;
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* dialog = window.findChild<QDialog*>("bunnyRunDialog");
+            if (!dialog)
+                return;
+            auto* detail = dialog->findChild<QComboBox*>("bunnyDetail");
+            auto* depth = dialog->findChild<QSpinBox*>("bunnyDepth");
+            auto* axes = dialog->findChild<QCheckBox*>("bunnyAxes");
+            auto* cut = dialog->findChild<QCheckBox*>("bunnyCut");
+            auto* angle = dialog->findChild<QDoubleSpinBox*>("bunnyAngle");
+            if (!(detail && depth && axes && cut && angle))
+            {
+                dialog->reject();
+                return;
+            }
+            defaults = detail->count() == 2 && detail->currentIndex() == 0 && depth->value() == 3 &&
+                       depth->minimum() == 0 && depth->maximum() == 3 && axes->isChecked() && cut->isChecked() &&
+                       angle->value() == 5 && angle->minimum() == 1 && angle->maximum() == 90;
+            axes->setChecked(false);
+            dependencies = !cut->isEnabled() && !angle->isEnabled();
+            axes->setChecked(true);
+            cut->setChecked(false);
+            dependencies &= cut->isEnabled() && !angle->isEnabled();
+            cut->setChecked(true);
+            dependencies &= angle->isEnabled();
+            detail->setCurrentIndex(static_cast<int>(settings.detail));
+            depth->setValue(static_cast<int>(settings.partitionDepth));
+            angle->setValue(settings.rotationStepDegrees);
+            cut->setChecked(settings.cutDuringReorientation);
+            axes->setChecked(settings.threeAxes);
+            if (accept)
+                dialog->accept();
+            else
+                dialog->reject();
+        });
+        action->trigger();
+        check(defaults && dependencies, "Incorrect Bunny controls, defaults or turn dependencies");
+    };
+    choose(false);
+    check(!window.spatialPreviewPending() && !window.runBunnyDemo({2}) && !window.runBunnyDemo({0, 4}),
+          "Invalid or cancelled Bunny request started work");
+    choose(true);
+    check(window.spatialPreviewPending() && !window.runBunnyDemo() && !window.runSphereDemo() &&
+              !window.subdividePreview(), "Concurrent edit during Bunny planning");
+    stop->trigger();
+    finishPreview(window);
+    check(window.displayedMeshCount() == 0 && window.publishedPoseCount() == 0, "Stopped planning replaced stock");
+
+    const auto prefix = [&](GABunnyRunSettings settings)
+    {
+        const auto connection = QObject::connect(progress, &QProgressBar::valueChanged, &window, [&](int n)
+        {
+            if (n == 3)
+                stop->trigger();
+        });
+        choose(true, settings);
+        finishPreview(window, 120000);
+        QObject::disconnect(connection);
+        check(window.publishedPoseCount() == 3 && window.spatialPreviewError().isEmpty(),
+              "Bunny menu did not publish and stop at three operations");
+        const auto path = directory + "/bunny-prefix.json";
+        check(window.exportPoseReport(path), "Missing Bunny pose report");
+        QFile report(path);
+        check(report.open(QIODevice::ReadOnly), "Cannot read Bunny pose report");
+        const auto json = QJsonDocument::fromJson(report.readAll()).object();
+        check(json.value("status") == "cancelled" && json.value("published").toInt() == 3 &&
+                  json.value("counters").toObject().value("booleans").toInt() > 0,
+              "Stopped Bunny run lost its three published cuts");
+        return json.value("planned").toInt();
+    };
+    const int coarse = prefix({0, 1, true, true, 90});
+    check(coarse > 0 && window.displayedMeshCount() == 8,
+          "Coarse axes, turn sampling or octree settings did not reach the planner");
+    const int withoutTurns = prefix({0, 0, true, false, 90});
+    // The coarse preset uses 21 layers, each with three axis passes. Each turn is at most 180 degrees.
+    check(coarse > withoutTurns && coarse - withoutTurns <= 2 * (21 * 3 - 1),
+          "Disabling turn cuts or changing the maximum angle did not affect the plan");
+    const int fine = prefix({1, 0, false, false, 5});
+    check(fine > coarse && fine < 27000 && window.displayedMeshCount() == 1,
+          "Fine fixed-Z settings did not reach the planner");
+    std::cout << "Bunny planned operations: coarse with turns " << coarse << ", without turns " << withoutTurns
+              << ", fine fixed Z " << fine << '\n';
+    if (nativeWindow)
+    {
+        auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+        check(viewport != nullptr, "Missing Bunny viewport");
+        checkVisibleSolid(*viewport);
+    }
 }
 
 void checkSphereEntry(const QString& directory, bool nativeWindow)
@@ -495,6 +605,7 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     preview->trigger(); // Destroy the receiver with a pending wakeup.
 #else
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
+    check(!window.findChild<QAction*>("actionRunBunnyDemo"), "Bunny command present without preview");
     check(!window.findChild<QAction*>("actionRunSphereDemo"), "Sphere command present without preview");
     check(!window.findChild<QAction*>("actionRunPoseCut"), "Pose command present without a preview");
 #endif
@@ -510,6 +621,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--bunny-window"))
+        {
+            checkBunnyEntry(temporary.path(), application.arguments().contains("--native-preview"));
+            return 0;
+        }
         if (application.arguments().contains("--sphere-window"))
         {
             checkSphereEntry(temporary.path(), application.arguments().contains("--native-preview"));
