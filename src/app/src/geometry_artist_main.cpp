@@ -16,6 +16,8 @@
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
+#include "GARandomDemoController.h"
+#include <QFile>
 #include "GAQtPoseCutDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
@@ -114,6 +116,7 @@ public:
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
     std::unique_ptr<GASpatialPreviewSession> preview;
+    std::unique_ptr<GARandomDemoController> randomDemo;
     std::unique_ptr<GABunnyDemoController> bunnyDemo;
     std::unique_ptr<GASphereDemoController> sphereDemo;
     GAOrbitCamera camera;
@@ -148,6 +151,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->randomDemo.reset();
     impl_->bunnyDemo.reset();
     impl_->sphereDemo.reset();
     impl_->preview.reset(); // Join workers while the queued-event receiver is still alive.
@@ -207,6 +211,7 @@ void geomart::GeometryArtistMain::treatGUI()
         std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, wakeup,
         std::make_shared<GACgalSpatialMotionAdapter>());
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, std::move(wakeup));
+    impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview);
     impl_->sphereDemo = std::make_unique<GASphereDemoController>(*impl_->preview);
     impl_->poseProgress = new QProgressBar(this);
     impl_->poseProgress->setObjectName("poseCutProgress");
@@ -379,6 +384,8 @@ void geomart::GeometryArtistMain::treatAction()
             {
                 if (impl_->bunnyDemo->active())
                     impl_->bunnyDemo->cancel();
+                else if (impl_->randomDemo->active())
+                    impl_->randomDemo->cancel();
                 else if (impl_->sphereDemo->active())
                     impl_->sphereDemo->cancel();
                 else
@@ -637,6 +644,17 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             statusBar()->showMessage(QString::fromStdString(impl_->bunnyDemo->error()));
             return;
         }
+        if (impl_->randomDemo->active())
+        {
+            impl_->randomDemo->advance();
+            if (impl_->randomDemo->cutting())
+                impl_->poseProgress->show();
+            if (!impl_->randomDemo->error().empty())
+            {
+                statusBar()->showMessage(QString::fromStdString(impl_->randomDemo->error()));
+                return;
+            }
+        }
         const bool demoWasActive = impl_->sphereDemo->active();
         impl_->sphereDemo->advance();
         if (impl_->sphereDemo->cutting())
@@ -657,6 +675,70 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
     catch (const std::exception& error)
     {
         statusBar()->showMessage(QString::fromUtf8(error.what()));
+    }
+}
+
+bool geomart::GeometryArtistMain::runRandomDemo(GARandomDemoSettings settings)
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->randomDemo->start(settings))
+    {
+        statusBar()->showMessage(QString::fromStdString(impl_->randomDemo->error()));
+        return false;
+    }
+    impl_->fitNextPublication = true;
+    impl_->poseProgress->hide();
+    return true;
+}
+
+bool geomart::GeometryArtistMain::replayRandomDemo(const QString& path)
+{
+    if (path.isEmpty() || spatialPreviewPending())
+        return false;
+    QFile file(path);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
+    {
+        statusBar()->showMessage(tr("Cannot open random replay file."));
+        return false;
+    }
+    // Limit the read itself in case the file grows after it is opened.
+    const auto bytes = file.read(GAMaximumRandomReplayBytes + 1);
+    if (file.error() != QFileDevice::NoError || bytes.size() > qint64(GAMaximumRandomReplayBytes))
+    {
+        statusBar()->showMessage(tr("Cannot read random replay within the file size limit."));
+        return false;
+    }
+    if (!impl_->randomDemo->replay({bytes.constData(), static_cast<std::size_t>(bytes.size())}))
+    {
+        statusBar()->showMessage(QString::fromStdString(impl_->randomDemo->error()));
+        return false;
+    }
+    impl_->fitNextPublication = true;
+    impl_->poseProgress->hide();
+    return true;
+}
+
+bool geomart::GeometryArtistMain::exportRandomReplay(const QString& path)
+{
+    if (path.isEmpty() || spatialPreviewPending())
+        return false;
+    try
+    {
+        const auto bytes = QByteArray::fromStdString(impl_->randomDemo->replayText());
+        QSaveFile file(path);
+        if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        {
+            statusBar()->showMessage(tr("Random replay save failed: %1").arg(file.errorString()));
+            return false;
+        }
+        statusBar()->showMessage(tr("Saved accepted random inputs: %1").arg(path));
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        statusBar()->showMessage(QString::fromUtf8(e.what()));
+        return false;
     }
 }
 
@@ -853,7 +935,8 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active();
+    return impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
+           impl_->randomDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
 {

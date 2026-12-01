@@ -2,6 +2,8 @@
 #include "GARandomDemoRecipe.h"
 #include "GACuttingDemoController.h"
 
+#include <optional>
+
 class GARandomDemoController
 {
 public:
@@ -10,6 +12,8 @@ public:
     {
     }
     bool start(GARandomDemoSettings settings = {});
+    bool replay(std::string_view text);
+    std::string replayText() const;
     void advance()
     {
         execution_.advance();
@@ -32,5 +36,7 @@ public:
     }
 
 private:
+    bool accept(const std::function<GARandomDemoRecipe()>& makeRecipe);
     GACuttingDemoController execution_;
+    std::optional<GARandomDemoRecipe> lastAccepted_;
 };

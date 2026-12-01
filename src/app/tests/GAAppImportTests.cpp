@@ -96,6 +96,34 @@ QByteArray cubeOff(double lo, double hi)
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+void checkRandomReplayFile(const QString& directory)
+{
+    const QString path = directory + QString::fromUtf8("/\u5207\u524a.garandom");
+    const auto read = [&]
+    {
+        QFile file(path);
+        check(file.open(QIODevice::ReadOnly), "Cannot read random replay fixture");
+        return file.readAll();
+    };
+    geomart::GeometryArtistMain window;
+    fixture(path, "previous file");
+    check(!window.exportRandomReplay(path) && read() == "previous file", "Empty session replaced existing file");
+    check(window.runRandomDemo({.poses = 3}), "Random file fixture did not start");
+    check(!window.exportRandomReplay(path) && read() == "previous file", "Busy save replaced existing file");
+    finishPreview(window);
+    check(window.exportRandomReplay(path), "Saving accepted random inputs failed");
+    const auto bytes = read();
+    check(bytes.startsWith("GA_RANDOM_DEMO 1\n") && bytes.endsWith("END\n"), "Unexpected replay format");
+    geomart::GeometryArtistMain fresh;
+    check(fresh.replayRandomDemo(path) && !fresh.replayRandomDemo(path), "Fresh session replay or busy guard failed");
+    finishPreview(fresh);
+    check(fresh.publishedPoseCount() == 3 && fresh.displayedMeshCount() == window.displayedMeshCount(),
+          "File replay did not publish the saved run");
+    fixture(path, "broken");
+    check(!fresh.replayRandomDemo(path) && !fresh.spatialPreviewPending(), "Invalid file queued geometry work");
+    check(fresh.exportRandomReplay(path) && read() == bytes, "Rejected replay lost the last accepted input");
+}
+
 void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
 {
     QElapsedTimer timer;
@@ -621,6 +649,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--random-replay-file"))
+        {
+            checkRandomReplayFile(temporary.path());
+            return 0;
+        }
         if (application.arguments().contains("--bunny-window"))
         {
             checkBunnyEntry(temporary.path(), application.arguments().contains("--native-preview"));

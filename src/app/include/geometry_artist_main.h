@@ -7,6 +7,7 @@
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GABunnyRunSettings.h"
 #include "GAPoseCutSettings.h"
+#include "GARandomDemoSettings.h"
 #include "GAViewTypes.h"
 #include <array>
 #include <optional>
@@ -50,6 +51,9 @@ public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
     [[nodiscard]] bool exportPoseReport(const QString& path);
+    [[nodiscard]] bool runRandomDemo(GARandomDemoSettings settings = {});
+    [[nodiscard]] bool replayRandomDemo(const QString& path);
+    [[nodiscard]] bool exportRandomReplay(const QString& path);
     [[nodiscard]] bool runBunnyDemo(GABunnyRunSettings settings = {});
     [[nodiscard]] bool runSphereDemo(unsigned level = 1, unsigned partitionDepth = 1);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);

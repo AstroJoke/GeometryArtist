@@ -6,9 +6,12 @@
 #include "GARandomDemoController.h"
 #endif
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
+#include <locale>
 #include <stdexcept>
 #include <string_view>
 
@@ -78,7 +81,64 @@ void invalid(GARandomDemoSettings settings)
     throw std::runtime_error("Invalid random settings accepted");
 }
 
+void rejected(std::string text)
+{
+    bool caught = false;
+    try
+    {
+        (void)gaReadRandomDemoReplay(text);
+    }
+    catch (const std::exception&)
+    {
+        caught = true;
+    }
+    check(caught, "Malformed replay accepted");
+}
+struct Comma : std::numpunct<char>
+{
+    char do_decimal_point() const override
+    {
+        return ',';
+    }
+};
+
+void replayFormat()
+{
+    auto recipe = gaRandomDemoRecipe({.poses = 3});
+    recipe.settings.seed = 91;
+    recipe.motion.waypoints.front().translation.x = .12345678901234567;
+    const auto text = gaRandomDemoReplay(recipe);
+    const auto old = std::locale();
+    std::locale::global(std::locale(old, new Comma));
+    const auto decoded = gaReadRandomDemoReplay(text);
+    const auto encoded = gaRandomDemoReplay(decoded);
+    std::locale::global(old);
+    check(encoded == text && decoded.motion.waypoints.front().translation.x == recipe.motion.waypoints.front().translation.x,
+          "Replay lost an explicit pose or used the process locale");
+    rejected("");
+    rejected(text + "garbage");
+    rejected(text.substr(0, text.size() / 2));
+    rejected("GA_RANDOM_DEMO 9");
+    rejected("GA_RANDOM_DEMO 1\n4294967296 3 0 .04 .65 15");
+    rejected("GA_RANDOM_DEMO 1\n0 16385 0 .04 .65 15");
+    rejected("GA_RANDOM_DEMO 1\n0 1 0 .04 .65 15\nSTOCK\n3 3\n0 0 0 0 1 0 0 0 1\n0 1 3");
+    rejected(std::string(GAMaximumRandomReplayBytes + 1, ' '));
+    auto bad = text;
+    const auto pose = bad.find("POSES\n") + 6;
+    bad.replace(pose, bad.find('\n', pose) - pose, "0 0 0 0 0 0 0");
+    rejected(bad);
+}
+
 #ifdef GA_TEST_RANDOM_CGAL
+std::vector<std::array<float, 3>> vertices(const ga::render::MeshFrame& frame)
+{
+    std::vector<std::array<float, 3>> points;
+    for (const auto& mesh : frame.meshes)
+        for (const auto& vertex : mesh.geometry->triangles)
+            points.push_back({vertex.position[0], vertex.position[1], vertex.position[2]});
+    std::sort(points.begin(), points.end());
+    return points;
+}
 void cuts()
 {
     GARandomDemoSettings settings;
@@ -99,9 +159,12 @@ void cuts()
     check(!demo.start({.poses = 0}) && !demo.error().empty() && !preview.pending(), "Invalid demo started");
     check(demo.start(settings), "Random demo start failed");
     check(!demo.start(settings), "Active random demo replaced");
+    const auto accepted = demo.replayText();
+    check(!demo.replay(accepted), "Concurrent replay replaced an active run");
     demo.cancel();
     drain();
     check(preview.poseState().status == GASpatialPreviewPoseStatus::Idle, "Cancelled load started cutting");
+    check(demo.replayText() == accepted, "Cancellation dropped the accepted input");
     check(demo.start(settings), "Random demo restart failed");
     drain();
     check(preview.frame().meshes.size() == 8, "Random demo did not publish the requested octree partition");
@@ -110,6 +173,15 @@ void cuts()
               state.report->publishedOperations.placements == settings.poses &&
               state.report->publishedOperations.convexTranslations == 0 && state.report->totals.booleans > 0,
           "Generated poses did not execute as independent CGAL differences");
+    const auto reference = vertices(preview.frame());
+    check(!demo.replay("broken") && demo.replayText() == accepted && vertices(preview.frame()) == reference,
+          "Malformed replay changed the accepted input or preview");
+    auto saved = gaReadRandomDemoReplay(accepted);
+    ++saved.settings.seed;
+    check(demo.replay(gaRandomDemoReplay(saved)), "Replay of stored geometry rejected");
+    drain();
+    check(preview.poseState().published == settings.poses && vertices(preview.frame()) == reference,
+          "Replayed CGAL cuts differ from the original");
 }
 #endif
 } // namespace
@@ -126,6 +198,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
         }
 #endif
         generation();
+        replayFormat();
         invalid({.poses = 0});
         invalid({.poses = GARandomDemoSettings::MaximumPoses + 1});
         invalid({.partitionDepth = 4});

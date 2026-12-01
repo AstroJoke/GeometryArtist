@@ -81,6 +81,8 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
             add_test(NAME ga.app.import COMMAND gaAppImportTests)
         endif()
         if(TARGET gaQtRhiMeshRender)
+            add_test(NAME ga.app.random_replay_file COMMAND gaAppImportTests --random-replay-file)
+            set_tests_properties(ga.app.random_replay_file PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
             add_test(NAME ga.app.bunny_window COMMAND gaAppImportTests --bunny-window)
             set_tests_properties(ga.app.bunny_window PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
             add_test(NAME ga.app.sphere_window COMMAND gaAppImportTests --sphere-window)
@@ -102,7 +104,7 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
             if(TARGET gaQtRhiMeshRender)
                 target_compile_definitions(${appTarget} PRIVATE GA_APP_SPATIAL_PREVIEW)
                 add_dependencies(${appTarget} gaBunnyWindowResource)
-                target_link_libraries(${appTarget} PRIVATE gaBunnyDemo gaSphereDemo GeometryArtist::WorkbenchSpatialDisplay
+                target_link_libraries(${appTarget} PRIVATE gaRandomDemo gaBunnyDemo gaSphereDemo GeometryArtist::WorkbenchSpatialDisplay
                     GeometryArtist::CgalSpatialMotion GeometryArtist::CgalSpatialGeometry
                     GeometryArtist::QtRhiMeshRender GeometryArtist::VisualizationCore)
             endif()
