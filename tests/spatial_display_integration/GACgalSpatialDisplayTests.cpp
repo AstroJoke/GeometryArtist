@@ -39,6 +39,58 @@ void sync(GASpatialDisplayBridge& bridge)
                       .get();
     require(bridge.publish(result), "Display publish failed");
 }
+void resultSnapshot()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend);
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Snapshot stock load");
+    bool rejected = false;
+    try
+    {
+        (void)model.captureMesh();
+    }
+    catch (const std::logic_error&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Busy snapshot accepted");
+    drain();
+    require(model.subdivide(1), "Snapshot partition");
+    drain();
+    require(model.subtract(cube(-1, 1)), "Snapshot deletion");
+    drain();
+    const auto captured = model.captureMesh();
+    require(captured.bodyCount() == 7, "Deleted leaf was exported");
+    auto output = std::async(std::launch::async,
+                             [captured]
+                             {
+                                 return captured.build();
+                             })
+                      .get();
+    require(output->vertexCount() == 56 && output->indexCount() == 252 &&
+                std::abs(signedVolume(*output) - 7.0) < VolumeTolerance,
+            "Exported partitions lost faces, winding or volume");
+    require(model.subtract(cube(-2, 3)), "Full deletion rejected");
+    drain();
+    require(model.captureMesh().bodyCount() == 0 && model.captureMesh().build()->empty(),
+            "Empty scene exports stale leaves");
+    auto retained = std::async(std::launch::async,
+                               [captured]
+                               {
+                                   return captured.build();
+                               })
+                        .get();
+    require(retained->vertexCount() == 56 && std::abs(signedVolume(*retained) - 7.0) < VolumeTolerance,
+            "Later cuts modified captured geometry");
+}
 void preview()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -287,6 +339,7 @@ int main()
     {
         test();
         preview();
+        resultSnapshot();
         posePreview();
         mixedPreview();
     }

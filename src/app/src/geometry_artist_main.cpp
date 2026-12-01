@@ -20,6 +20,7 @@
 #include "GAOrbitCamera.h"
 #include "GARandomDemoController.h"
 #include "GAQtPoseCutDialog.h"
+#include "GAQtSpatialMeshExport.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
@@ -116,6 +117,7 @@ public:
 #ifdef GA_APP_SPATIAL_PREVIEW
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<GAQtSpatialMeshExport> meshExport;
     std::unique_ptr<GASpatialPreviewSession> preview;
     GADemoReplayAssembly replayAssembly;
     GADemoReplayWorkflow replayWorkflow{replayAssembly.policy<IGADemoReplayCodec>()};
@@ -157,6 +159,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->meshExport.reset(); // Join before the file service shuts down.
     impl_->replayDemo.reset();
     impl_->randomDemo.reset();
     impl_->bunnyDemo.reset();
@@ -220,6 +223,7 @@ void geomart::GeometryArtistMain::treatGUI()
         std::make_shared<GACgalSpatialMotionAdapter>());
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
+    impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup);
     impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, wakeup);
     impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview, std::move(wakeup));
@@ -254,6 +258,21 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    auto* exportMesh = new QAction(tr("Export current result mesh..."), this);
+    exportMesh->setObjectName("actionExportSpatialMesh");
+    ui_->menuFile->addAction(exportMesh);
+    connect(exportMesh, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                    return;
+                QFileDialog dialog(this, tr("Export result (partition boundaries retained)"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilter(tr("OFF mesh (*.off)"));
+                dialog.setDefaultSuffix("off");
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportSpatialMesh(dialog.selectedFiles().front());
+            });
     auto* demoReport = new QAction(tr("Export last demo report..."), this);
     demoReport->setObjectName("actionExportDemoReport");
     ui_->menuFile->addAction(demoReport);
@@ -518,6 +537,11 @@ void geomart::GeometryArtistMain::treatAction()
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
+                if (impl_->meshExport->pending())
+                {
+                    statusBar()->showMessage(tr("Finishing the current result export..."));
+                    return;
+                }
                 if (impl_->replayDemo->active())
                     impl_->replayDemo->cancel();
                 else if (impl_->bunnyDemo->active())
@@ -564,6 +588,13 @@ void geomart::GeometryArtistMain::treatAction()
 #ifdef GA_APP_MESH_IMPORT
 bool geomart::GeometryArtistMain::initializeFileImport(const QString& pluginPath)
 {
+#ifdef GA_APP_SPATIAL_PREVIEW
+    if (impl_->meshExport->pending())
+    {
+        impl_->error = tr("Cannot replace the file plugin during result export.");
+        return false;
+    }
+#endif
     if (impl_->data.size() != 0 || impl_->artifacts.size() != 0)
     {
         impl_->error = tr("Cannot replace the file plugin while imported data is present.");
@@ -645,6 +676,10 @@ QString geomart::GeometryArtistMain::fileImportError() const
 
 GAImportResult geomart::GeometryArtistMain::importFile(const QString& filePath)
 {
+#ifdef GA_APP_SPATIAL_PREVIEW
+    if (impl_->meshExport->pending())
+        return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Result export is using the file service"};
+#endif
     // Empty selection means cancellation, not a failed file operation.
     if (filePath.isEmpty())
     {
@@ -758,6 +793,15 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
 {
     try
     {
+        if (impl_->meshExport->pending())
+        {
+            impl_->meshExport->poll();
+            if (!impl_->meshExport->pending())
+                statusBar()->showMessage(impl_->meshExport->error().isEmpty()
+                                             ? tr("Result mesh exported.")
+                                             : tr("Result export failed: %1").arg(impl_->meshExport->error()));
+            return;
+        }
         if (impl_->preview->poll())
         {
             if (const auto bounds = impl_->preview->bounds())
@@ -872,6 +916,32 @@ bool geomart::GeometryArtistMain::runDemoReplay(const QString& path)
     impl_->poseProgress->hide();
     statusBar()->showMessage(tr("Loading demo replay in the background..."));
     return true;
+}
+
+bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
+{
+    if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
+        return false;
+    try
+    {
+        if (!impl_->meshExport->start(impl_->preview->captureMesh(), path))
+        {
+            statusBar()->showMessage(impl_->meshExport->error());
+            return false;
+        }
+        statusBar()->showMessage(tr("Exporting result mesh in background..."));
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        statusBar()->showMessage(QString::fromUtf8(e.what()));
+        return false;
+    }
+}
+
+QString geomart::GeometryArtistMain::spatialMeshExportError() const
+{
+    return impl_->meshExport->error();
 }
 
 bool geomart::GeometryArtistMain::exportDemoReplay(const QString& path)
@@ -1157,7 +1227,7 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
+    return impl_->meshExport->pending() || impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
            impl_->randomDemo->active() || impl_->replayDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const

@@ -1,9 +1,11 @@
 set(GA_SPATIAL_DISPLAY_HEADERS ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialDisplayBridge.h
     ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialDisplayScheduler.h
-    ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialPreviewSession.h)
+    ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialPreviewSession.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialMeshSnapshot.h)
 set(GA_SPATIAL_DISPLAY_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialDisplayBridge.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialDisplayScheduler.cpp
-    ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialPreviewSession.cpp)
+    ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialPreviewSession.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialMeshSnapshot.cpp)
 set(GA_SPATIAL_DISPLAY_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/tests/GASpatialDisplayBridgeTests.cpp)
 set(GA_SPATIAL_DISPLAY_SCHEDULER_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/tests/GASpatialDisplaySchedulerTests.cpp)
 

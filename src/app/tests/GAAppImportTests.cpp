@@ -36,6 +36,7 @@
 #include <QTimer>
 
 #include <iostream>
+#include <sstream>
 #include <stdexcept>
 
 namespace
@@ -218,6 +219,84 @@ void checkDemoReport(const QString& directory)
     const auto sphere = QJsonDocument::fromJson(readDemoFile(path)).object();
     check(sphere.value("scenario") == "sphere" && sphere.value("status") == "cancelled" &&
               sphere.value("pose_report").isNull(), "Cancelled setup borrowed the preceding random cuts");
+}
+
+void checkMeshExport(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Export plugin initialization");
+    check(window.findChild<QAction*>("actionExportSpatialMesh"), "Result export menu missing");
+    const auto emptyPath = root + "/empty-result.off";
+    fixture(emptyPath, "preserve-empty");
+    check(window.exportSpatialMesh(emptyPath), "Empty export was not submitted");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty(), "Empty export did not fail");
+    QFile emptyFile(emptyPath);
+    check(emptyFile.open(QIODevice::ReadOnly) && emptyFile.readAll() == "preserve-empty",
+          "Empty export destroyed destination");
+    emptyFile.close();
+    const auto stock = root + "/export-stock.off";
+    fixture(stock, cubeOff(0, 2));
+    check(window.importFile(stock).status == GAFileStatus::Success, "Export stock import");
+    check(window.previewSelectedMesh(), "Export stock load");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Export partition");
+    const auto output = root + QString::fromUtf8("/结果 网格.off");
+    fixture(output, "sentinel");
+    check(!window.exportSpatialMesh(output), "Busy export accepted");
+    finishPreview(window);
+    const auto cutter = root + "/export-cutter.off";
+    fixture(cutter, cubeOff(-1, 1));
+    check(window.importFile(cutter).status == GAFileStatus::Success && window.subtractSelectedMesh(),
+          "Export cut rejected");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 7, "Cut did not remove one leaf");
+    const auto count = window.dataObjectCount();
+    check(window.exportSpatialMesh(output), "Result export rejected");
+    check(!window.exportSpatialMesh(output) && !window.subdividePreview() && !window.previewSelectedMesh() &&
+              !window.subtractSelectedMesh() && !window.runSphereDemo() && !window.runRandomDemo() &&
+              !window.runBunnyDemo() && !window.runSelectedPoseCut({}),
+          "Concurrent export/mutation");
+    check(window.importFile(stock).status != GAFileStatus::Success, "Concurrent plugin import");
+    check(!window.initializeFileImport(plugin), "Plugin unloaded during export");
+    window.findChild<QAction*>("actionReset")->trigger(); // Stop must not misreport an already committed file.
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty(), "Result export failed");
+    check(window.dataObjectCount() == count && window.artifactCount() == count && window.displayedMeshCount() == 7,
+          "Export published temporary data or changed the scene");
+    QFile exported(output);
+    check(exported.open(QIODevice::ReadOnly), "Result file missing");
+    const auto bytes = exported.readAll();
+    exported.close();
+    std::istringstream off(bytes.toStdString());
+    std::string magic;
+    std::size_t vertices = 0, triangles = 0;
+    check((off >> magic >> vertices >> triangles) && magic == "OFF" && vertices == 56 && triangles == 84,
+          "OFF file does not contain exactly the seven surviving partitions");
+    geomart::GeometryArtistMain reader;
+    check(reader.initializeFileImport(plugin), "Reader plugin initialization");
+    check(reader.importFile(output).status == GAFileStatus::Success, "Partitioned result cannot be read");
+    check(window.exportSpatialMesh(root + "/missing/result.off"), "Async write failure not accepted");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty(), "Write failure lost diagnostic");
+    check(!window.exportSpatialMesh(root + "/result.obj"), "Unsupported suffix accepted");
+    check(exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes, "Failed request damaged previous file");
+    exported.close();
+    check(window.exportSpatialMesh(output), "Export cannot restart after failure");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty(), "Successful restart retained old error");
+    const auto closePath = root + "/close-during-export.off";
+    {
+        geomart::GeometryArtistMain closing;
+        check(closing.initializeFileImport(plugin), "Shutdown export plugin");
+        check(closing.importFile(stock).status == GAFileStatus::Success && closing.previewSelectedMesh(),
+              "Shutdown export fixture");
+        finishPreview(closing);
+        check(closing.exportSpatialMesh(closePath), "Shutdown export rejected");
+    }
+    QFile closedExport(closePath);
+    check(closedExport.open(QIODevice::ReadOnly) && closedExport.readAll().startsWith("OFF"),
+          "Window unloaded plugin before active export completed");
 }
 
 void checkRandomReplayFile(const QString& directory)
@@ -941,6 +1020,9 @@ int main(int argc, char* argv[])
         }
         if (argc >= 2)
         {
+#ifdef GA_APP_SPATIAL_PREVIEW
+            checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
+#endif
             // Repeat construction/import/destruction to exercise plugin ownership order.
             checkImport(QString::fromUtf8(argv[1]), temporary.path(), application.arguments().contains("--native-preview"));
             checkImport(QString::fromUtf8(argv[1]), temporary.path(), application.arguments().contains("--native-preview"));

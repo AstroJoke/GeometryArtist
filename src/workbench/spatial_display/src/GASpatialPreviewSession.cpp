@@ -375,3 +375,11 @@ std::string GASpatialPreviewSession::error() const
     impl_->check();
     return impl_->error.empty() ? impl_->display->error() : impl_->error;
 }
+
+GASpatialMeshSnapshot GASpatialPreviewSession::captureMesh() const
+{
+    impl_->check();
+    if (pending())
+        throw std::logic_error("Cannot capture a mesh while preview work is pending");
+    return GASpatialMeshSnapshot::capture(impl_->scene->scene());
+}

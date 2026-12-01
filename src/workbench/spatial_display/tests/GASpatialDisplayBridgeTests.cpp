@@ -2,6 +2,7 @@
 #include "GAMeshDataObject.h"
 #include "GASpatialBooleanSession.h"
 #include "GASpatialDisplayBridge.h"
+#include "GASpatialMeshSnapshot.h"
 
 #include <atomic>
 #include <future>
@@ -199,6 +200,68 @@ void rejectionAndFailures()
                })
         .get();
 }
+void meshSnapshots()
+{
+    GASpatialMeshSnapshot captured;
+    std::weak_ptr<const IGASpatialGeometrySnapshot> weak;
+    constexpr double Precise = 1.0 + 0x1p-40;
+    {
+        GASpatialBooleanSession scene(std::make_shared<Backend>());
+        auto shape = std::make_shared<Shape>(Precise);
+        weak = shape;
+        scene.insert(shape);
+        scene.insert(std::make_shared<Shape>(3));
+        captured = GASpatialMeshSnapshot::capture(scene);
+        require(captured.bodyCount() == 2 && captured.revision() == scene.revision(), "Capture metadata");
+        require(!shape->exports, "Capture eagerly exported");
+        scene.clear();
+    }
+    require(!weak.expired(), "Snapshot lost native lifetime");
+    auto mesh = std::async(std::launch::async,
+                           [captured]
+                           {
+                               return captured.build();
+                           })
+                    .get();
+    const auto view = mesh->view();
+    require(view.vertexCount == 6 && view.indexCount == 6, "Partition concatenation changed topology");
+    require(view.positions[0] == Precise && view.indices[3] == 3 && view.indices[5] == 5,
+            "Export rounded to float or failed to offset indices");
+    std::async(std::launch::async,
+               [captured]
+               {
+                   throws(
+                       [&]
+                       {
+                           (void)captured.build({5, 6});
+                       });
+                   throws(
+                       [&]
+                       {
+                           (void)captured.build({6, 5});
+                       });
+               })
+        .get();
+    captured = {};
+    require(weak.expired() && mesh->view().positions[0] == Precise, "Neutral output retained native geometry");
+    require(GASpatialMeshSnapshot{}.build()->empty(), "Empty result cannot be represented");
+    for (int mode : {1, 2, 3, 5})
+    {
+        GASpatialBooleanSession scene(std::make_shared<Backend>());
+        scene.insert(std::make_shared<Shape>(0, mode));
+        auto invalid = GASpatialMeshSnapshot::capture(scene);
+        std::async(std::launch::async,
+                   [invalid]
+                   {
+                       throws(
+                           [&]
+                           {
+                               (void)invalid.build();
+                           });
+                   })
+            .get();
+    }
+}
 void detachedLifetime()
 {
     GASpatialDisplayRequest request;
@@ -224,6 +287,7 @@ int main()
         incremental();
         rejectionAndFailures();
         detachedLifetime();
+        meshSnapshots();
     }
     catch (const std::exception& e)
     {

@@ -2,6 +2,7 @@
 
 #include "GASpatialPoseSession.h"
 #include "GASpatialDisplayBridge.h"
+#include "GASpatialMeshSnapshot.h"
 
 // The request owns its coordinate path and either waypoints or explicit operations.
 struct GASpatialPreviewMotion
@@ -64,6 +65,7 @@ public:
     void wait();   // For headless consumers draining background work.
     void cancel(); // Keep published work and discard unfinished operations.
     bool pending() const;
+    GASpatialMeshSnapshot captureMesh() const;
     ga::render::MeshFrame frame() const;
     std::optional<ga::spatial_scene::Bounds> bounds() const;
     GASpatialDisplayStatistics displayStatistics() const;
