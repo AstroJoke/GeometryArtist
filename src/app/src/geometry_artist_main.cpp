@@ -303,6 +303,34 @@ void geomart::GeometryArtistMain::treatAction()
                 if (const auto settings = gaRequestPoseCut(this))
                     (void)runSelectedPoseCut(*settings);
             });
+    auto* replayDemo = new QAction(tr("Run demo replay..."), this);
+    replayDemo->setObjectName("actionReplayDemo");
+    ui_->menuEdit->addAction(replayDemo);
+    connect(replayDemo, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                    return;
+                const auto path = QFileDialog::getOpenFileName(this, tr("Run demo replay (replaces preview)"), {},
+                                                               tr("GA demo replay (*.gademo)"));
+                if (!path.isEmpty())
+                    (void)runDemoReplay(path);
+            });
+    auto* exportDemo = new QAction(tr("Export last demo replay..."), this);
+    exportDemo->setObjectName("actionExportDemoReplay");
+    ui_->menuFile->addAction(exportDemo);
+    connect(exportDemo, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                    return;
+                QFileDialog dialog(this, tr("Export last demo replay"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilter(tr("GA demo replay (*.gademo)"));
+                dialog.setDefaultSuffix("gademo");
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportDemoReplay(dialog.selectedFiles().front());
+            });
     auto* random = new QAction(tr("Run random pose demo..."), this);
     random->setObjectName("actionRunRandomDemo");
     ui_->menuEdit->addAction(random);

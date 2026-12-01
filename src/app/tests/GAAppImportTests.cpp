@@ -106,6 +106,31 @@ QByteArray readDemoFile(const QString& path)
     return file.readAll();
 }
 
+void selectDemoReplayFile(QAction* action, const QMenu* menu, const QString& path, QFileDialog::AcceptMode mode)
+{
+    check(action && menu && menu->actions().contains(action), "Replay action missing from its menu");
+    bool selected = false;
+    QObject scope;
+    QTimer::singleShot(0, &scope, [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        if (dialog->acceptMode() != mode || !dialog->selectedNameFilter().contains("*.gademo") ||
+            (mode == QFileDialog::AcceptSave && dialog->defaultSuffix() != "gademo"))
+        {
+            dialog->reject();
+            return;
+        }
+        dialog->selectFile(path);
+        selected = QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    });
+    action->trigger();
+    check(selected, "Replay file dialog did not accept the selection");
+}
+
 void checkDemoReport(const QString& directory)
 {
     geomart::GeometryArtistMain window;
@@ -120,11 +145,14 @@ void checkDemoReport(const QString& directory)
     check(!window.exportDemoReport(path) && readDemoFile(path) == "keep", "Busy export replaced file");
     finishPreview(window);
     const auto replay = directory + "/random.gademo";
-    check(window.exportDemoReplay(replay), "Random input unavailable to shared replay");
+    selectDemoReplayFile(window.findChild<QAction*>("actionExportDemoReplay"), fileMenu,
+                         directory + "/random", QFileDialog::AcceptSave);
     const auto randomInput = gaReadDemoReplay(readDemoFile(replay).toStdString());
     check(randomInput.metadata.scenario == "random" && randomInput.motion.waypoints.size() == 2,
           "Non-random input exported");
-    check(window.runDemoReplay(replay) && !window.runDemoReplay(replay), "Generic replay or busy guard failed");
+    selectDemoReplayFile(window.findChild<QAction*>("actionReplayDemo"), window.findChild<QMenu*>("menuEdit"),
+                         replay, QFileDialog::AcceptOpen);
+    check(window.spatialPreviewPending() && !window.runDemoReplay(replay), "Generic replay or busy guard failed");
     finishPreview(window);
     check(window.publishedPoseCount() == 2, "Saved random input failed to replay");
     check(!window.runSphereDemo(0, 0) && window.exportDemoReport(path), "Rejected demo changed report selection");
