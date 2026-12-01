@@ -214,6 +214,72 @@ void sampledRotationSequence()
     require(missed.status == GAGeometryStatus::Success && missed.geometry->bounds(),
             "Intermediate rotation was not exercised");
 }
+void explicitMixedSequence()
+{
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<ObservedMotion>();
+    auto source = shape(*geometry, 0, 1), stock = shape(*geometry, 0, 4);
+    const GASpatialPoseOperation operations[] = {
+        {{}, GASpatialMotionOperation::Placement, {}},
+        {{{1, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {2, 0, 0}},
+        {{{0, 3, 3}, {}}, GASpatialMotionOperation::Placement, {}},
+        {{{100, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {}}};
+    auto plan =
+        std::make_shared<const GASpatialPoseSequence>(source, FrameId{}, FrameTransformSnapshot{}, operations, 4);
+    GASpatialPoseSession session(geometry, motion);
+    const auto id = session.insert(stock);
+    GASpatialPoseReport report;
+    session.start(plan,
+                  [&](const auto& r)
+                  {
+                      report = r;
+                  });
+    while (session.pending())
+    {
+        session.poll();
+        session.wait();
+    }
+    require(report.status == GASpatialPoseStatus::Completed && report.published == 4 &&
+                report.publishedOperations.placements == 2 && report.publishedOperations.convexTranslations == 2 &&
+                motion->calls == 3,
+            "Mixed sequence or missed-sweep preparation failed");
+    require(std::abs(volume(session.scene().get(id)->geometry) - 59) < VolumeTolerance && volume(source) == 1 &&
+                volume(stock) == 64,
+            "Mixed cuts missed sweep interior, connected a gap, or mutated their source");
+    auto expected = stock;
+    for (std::size_t i = 0; i < plan->size(); ++i)
+    {
+        const auto cut = motion->native.prepare(plan->request(i));
+        require(cut.status == GAGeometryStatus::Success, "Mixed reference preparation failed");
+        const auto difference = geometry->createWorker(cut.geometry)->difference(expected);
+        require(difference.status == GAGeometryStatus::Success, "Mixed reference difference failed");
+        expected = difference.geometry;
+    }
+    sameSet(*geometry, session.scene().get(id)->geometry, expected);
+    // A valid placement followed by a nonconvex sweep must fail without undoing the first cut.
+    const auto hollow = geometry->createWorker(shape(*geometry, 1, 2))->difference(shape(*geometry, 0, 3));
+    require(hollow.status == GAGeometryStatus::Success, "Hollow sequence fixture failed");
+    const GASpatialPoseOperation invalidSweep[] = {{{}, GASpatialMotionOperation::Placement, {}},
+                                                   {{}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}},
+                                                   {{{0, 3, 3}, {}}, GASpatialMotionOperation::Placement, {}}};
+    GASpatialPoseSession failed(geometry, motion);
+    const auto failureId = failed.insert(shape(*geometry, -1, 4));
+    failed.start(std::make_shared<const GASpatialPoseSequence>(hollow.geometry, FrameId{}, FrameTransformSnapshot{},
+                                                               invalidSweep, std::size(invalidSweep)),
+                 [&](const auto& r)
+                 {
+                     report = r;
+                 });
+    while (failed.pending())
+    {
+        failed.poll();
+        failed.wait();
+    }
+    require(report.status == GASpatialPoseStatus::Failed && report.published == 1 &&
+                report.publishedOperations.convexTranslations == 0 &&
+                std::abs(volume(failed.scene().get(failureId)->geometry) - 99) < VolumeTolerance,
+            "Failed sweep published an invalid shape or discarded the successful prefix");
+}
 void rejectNonconvexAndInvalid()
 {
     GACgalSpatialGeometryAdapter geometry;
@@ -258,6 +324,7 @@ int main()
         placementAndBounds();
         sweepInSession();
         sampledRotationSequence();
+        explicitMixedSequence();
         rejectNonconvexAndInvalid();
         std::cout << "Exact placement, deferred convex translation and empty-motion filtering passed\n";
         return 0;

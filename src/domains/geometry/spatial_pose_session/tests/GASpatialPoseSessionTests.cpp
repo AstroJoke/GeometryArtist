@@ -34,7 +34,8 @@ struct Control
 {
     std::atomic<unsigned> prepared = 0, computed = 0;
     unsigned failAt = 0, gateAt = 0;
-    bool throwEnclosure = false;
+    bool throwEnclosure = false, allowTranslations = false;
+    std::vector<GASpatialMotionRequest> observed;
     std::promise<void> entered, release;
     std::shared_future<void> gate;
     GASpatialGeometry expectedSource;
@@ -87,13 +88,14 @@ public:
         if (control->throwEnclosure)
             throw std::runtime_error("Injected enclosure failure");
         require(r.source == control->expectedSource &&
-                    r.operation == GASpatialMotionOperation::Placement,
+                    (control->allowTranslations || r.operation == GASpatialMotionOperation::Placement),
                 "Lost original source or used sweep");
         return r.source->bounds();
     }
     GASpatialGeometryResult prepare(const GASpatialMotionRequest& r) const override
     {
         const auto call = ++control->prepared;
+        control->observed.push_back(r);
         require(std::this_thread::get_id() != control->owner, "Pose preparation on owner");
         if (call == control->gateAt)
         {
@@ -314,6 +316,108 @@ void orderedReplayAndFailure()
         }
     }
 }
+void explicitOperations()
+{
+    auto control = std::make_shared<Control>();
+    control->expectedSource = std::make_shared<Shape>();
+    control->allowTranslations = true;
+    std::vector<GASpatialPoseOperation> operations{
+        {{{1, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}},
+        {{{100, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {0, 2, 0}},
+        {{{100, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}}};
+    FrameTransformSnapshot parent;
+    parent.from = {5};
+    parent.to = {6};
+    parent.revision = 18;
+    parent.steps = {{{{9, 0, 0}, {0, 0, 1, 1}}, false}};
+    auto plan =
+        std::make_shared<const GASpatialPoseSequence>(control->expectedSource, FrameId{4}, parent, operations, 3);
+    operations[1].translation.y = 123;
+    parent.steps.clear();
+    const auto request = plan->request(1);
+    require(plan->size() == 3 && request.operation == GASpatialMotionOperation::ConvexTranslation &&
+                request.translation.y == 2 && request.translation.x == 0 && request.localToScene.steps.size() == 2 &&
+                request.localToScene.steps.front().localToParent.translation.x == 100 &&
+                request.localToScene.revision == 18,
+            "Explicit source/pose/scene displacement not captured independently");
+    auto rejected = [&](std::vector<GASpatialPoseOperation> bad, std::size_t budget = 3)
+    {
+        try
+        {
+            GASpatialPoseSequence invalid(control->expectedSource, {}, {}, bad, budget);
+            return false;
+        }
+        catch (const std::exception&)
+        {
+            return true;
+        }
+    };
+    auto bad = operations;
+    bad[0].translation.x = 1;
+    require(rejected(bad), "Placement ignored displacement");
+    bad = operations;
+    bad[1].operation = static_cast<GASpatialMotionOperation>(99);
+    require(rejected(bad), "Unknown operation accepted");
+    bad = operations;
+    bad[2].pose.rotation = {0, 0, 0, 0};
+    require(rejected(bad), "Invalid late pose was accepted");
+    bad = operations;
+    bad[1].translation.z = std::numeric_limits<double>::infinity();
+    require(rejected(bad) && rejected(operations, 2) && rejected({}), "Invalid displacement or budget accepted");
+    GASpatialPoseSession session(std::make_shared<Geometry>(control), std::make_shared<Motion>(control));
+    session.insert(std::make_shared<Shape>());
+    GASpatialPoseReport report;
+    unsigned progress = 0;
+    session.start(
+        plan,
+        [&](const auto& r)
+        {
+            report = r;
+        },
+        [&](const auto& p)
+        {
+            require(p.index == progress++, "Mixed ordering lost");
+            const auto& op = plan->operation(p.index);
+            require(p.operation == op.operation && p.translation.y == op.translation.y &&
+                        p.pose.translation.x == op.pose.translation.x,
+                    "Mixed progress describes the wrong operation");
+        });
+    drain(session);
+    require(report.published == 3 && report.plannedOperations.placements == 2 &&
+                report.plannedOperations.convexTranslations == 1 && report.publishedOperations.placements == 2 &&
+                report.publishedOperations.convexTranslations == 1 && control->observed.size() == 3,
+            "Mixed publication/counts failed");
+    require(control->observed[2].operation == GASpatialMotionOperation::Placement &&
+                control->observed[2].translation.y == 0,
+            "Disconnected placement inherited a sweep");
+    control->gateAt = control->prepared + 2;
+    control->gate = control->release.get_future().share();
+    progress = 0;
+    session.start(
+        plan,
+        [&](const auto& r)
+        {
+            report = r;
+        },
+        [&](const auto&)
+        {
+            ++progress;
+        });
+    while (progress == 0)
+    {
+        session.poll();
+        session.wait();
+    }
+    session.poll();
+    require(control->entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "Mixed cancellation gate missing");
+    session.cancel();
+    control->release.set_value();
+    drain(session);
+    require(report.status == GASpatialPoseStatus::Cancelled && report.published == 1 &&
+                report.publishedOperations.placements == 1 && report.publishedOperations.convexTranslations == 0,
+            "Cancelled sweep was counted as published");
+}
 void cancellation()
 {
     auto control = std::make_shared<Control>();
@@ -387,6 +491,7 @@ int main()
         independentPlacements();
         orderedReplayAndFailure();
         budgetsAndPreparationFailure();
+        explicitOperations();
         cancellation();
         std::cout << "Pose sequence sessions passed\n";
     }

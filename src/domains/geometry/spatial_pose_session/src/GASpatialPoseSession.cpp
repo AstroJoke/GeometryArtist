@@ -6,6 +6,17 @@
 #include <stdexcept>
 #include <thread>
 
+namespace
+{
+void countOperation(GASpatialPoseOperationCounts& counts, GASpatialMotionOperation operation)
+{
+    if (operation == GASpatialMotionOperation::ConvexTranslation)
+        ++counts.convexTranslations;
+    else
+        ++counts.placements;
+}
+}
+
 class GASpatialPoseSession::Impl
 {
 public:
@@ -120,6 +131,7 @@ public:
         if (step.status == GASpatialStepStatus::Published)
         {
             ++report.published;
+            countOperation(report.publishedOperations, sequence->operation(index).operation);
         }
         else
         {
@@ -142,7 +154,11 @@ public:
         }
         // Notify after spatial.poll returns and before the next submission; callback errors do not undo cuts.
         if (progress)
-            callback([&] { progress({report.sequence, sampledIndex, sequence->pose(sampledIndex), std::move(step)}); });
+            callback([&]
+            {
+                const auto& op = sequence->operation(sampledIndex);
+                progress({report.sequence, sampledIndex, op.pose, std::move(step), op.operation, op.translation});
+            });
     }
     std::shared_ptr<const IGASpatialMotionBackend> motion;
     ga::session::Wakeup wakeup;
@@ -239,6 +255,8 @@ bool GASpatialPoseSession::start(std::shared_ptr<const GASpatialPoseSequence> se
     impl_->report = {};
     impl_->report.sequence = impl_->nextSequence++;
     impl_->report.planned = sequence->size();
+    for (std::size_t i = 0; i < sequence->size(); ++i)
+        countOperation(impl_->report.plannedOperations, sequence->operation(i).operation);
     impl_->report.started = ga::session::StepClock::now();
     impl_->sequence = std::move(sequence);
     impl_->completion = std::move(complete);

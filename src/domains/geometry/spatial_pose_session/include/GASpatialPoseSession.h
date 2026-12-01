@@ -15,6 +15,12 @@ struct GASpatialPoseProgress
     std::size_t index = 0;
     ga::coordinates::RigidPose pose;
     GASpatialStepReport step;
+    GASpatialMotionOperation operation = GASpatialMotionOperation::Placement;
+    ga::coordinates::Vector3 translation{};
+};
+struct GASpatialPoseOperationCounts
+{
+    std::size_t placements = 0, convexTranslations = 0;
 };
 struct GASpatialPoseReport
 {
@@ -25,6 +31,7 @@ struct GASpatialPoseReport
     ga::session::StepClock::time_point started, completed;
     std::optional<GASpatialStepReport> lastStep;
     std::string message;
+    GASpatialPoseOperationCounts plannedOperations, publishedOperations;
 };
 using GASpatialPoseCompletion = std::function<void(const GASpatialPoseReport&)>;
 using GASpatialPoseProgressCallback = std::function<void(const GASpatialPoseProgress&)>;
