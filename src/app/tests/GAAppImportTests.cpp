@@ -225,6 +225,64 @@ void checkDemoReport(const QString& directory)
               sphere.value("pose_report").isNull(), "Cancelled setup borrowed the preceding random cuts");
 }
 
+void checkNonCuttingPlacement(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Placement plugin");
+    const auto stock = root + "/position-stock.off", operand = root + "/position-source.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(operand, cubeOff(3, 4));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Position stock");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Position partition");
+    finishPreview(window);
+    check(window.importFile(operand).status == GAFileStatus::Success, "Position operand import");
+    auto* action = window.findChild<QAction*>("actionPositionSelectedOperand");
+    auto* reposition = window.findChild<QAction*>("actionRepositionOperand");
+    check(action && reposition, "Placement menu missing");
+    bool dialogSeen = false;
+    QTimer::singleShot(0,
+                       [&]
+                       {
+                           auto* dialog = window.findChild<QDialog*>("spatialPlacementDialog");
+                           if (!dialog)
+                               return;
+                           dialogSeen = true;
+                           for (const auto* name : {"poseTranslationX", "poseTranslationY", "poseTranslationZ"})
+                               dialog->findChild<QDoubleSpinBox*>(name)->setValue(-3);
+                           dialog->findChild<QDoubleSpinBox*>("poseAngle")->setValue(90);
+                           dialog->accept();
+                       });
+    const auto camera = window.spatialCameraMatrix();
+    action->trigger();
+    check(dialogSeen && window.spatialPreviewPending() && !window.placeSelectedOperand({}, true), "Placement dialog/busy");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 8 && window.spatialOperandModel() &&
+              std::abs((*window.spatialOperandModel())[12] + 3) < 1e-5 &&
+              std::abs((*window.spatialOperandModel())[1] - 1) < 1e-5 && window.spatialCameraMatrix() == camera,
+          "Placement changed stock or camera");
+    window.findChild<QListWidget*>("importedMeshList")->setCurrentRow(0);
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = window.findChild<QDialog*>("spatialPlacementDialog");
+        if (dialog)
+        {
+            dialog->findChild<QDoubleSpinBox*>("poseTranslationX")->setValue(2);
+            dialog->accept();
+        }
+    });
+    reposition->trigger();
+    finishPreview(window);
+    const auto moved = window.spatialOperandModel();
+    check(moved && (*moved)[12] == 2 && (*moved)[0] == 1 && window.displayedMeshCount() == 8 &&
+              window.spatialCameraMatrix() == camera && window.artifactCount() == 2,
+          "Reposition must be absolute and preserve stock and camera");
+    check(window.placeSelectedOperand({}, true), "Cancel reposition fixture");
+    window.findChild<QAction*>("actionReset")->trigger();
+    finishPreview(window);
+    check(window.spatialOperandModel() == moved, "Cancelled placement changed the preview");
+}
+
 void checkHelicalEntry(const QString& plugin, const QString& root)
 {
     geomart::GeometryArtistMain window;
@@ -1106,6 +1164,7 @@ int main(int argc, char* argv[])
         if (argc >= 2)
         {
 #ifdef GA_APP_SPATIAL_PREVIEW
+            checkNonCuttingPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
 #endif

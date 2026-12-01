@@ -22,6 +22,7 @@
 #include "GAQtPoseCutDialog.h"
 #include "GAQtSpatialMeshExport.h"
 #include "GAQtHelicalMeshDialog.h"
+#include "GAQtSpatialPlacementDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
@@ -263,18 +264,34 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
-    impl_->showOperand = new QAction(tr("Show last published operand"), this);
+    impl_->showOperand = new QAction(tr("Show operand wireframe"), this);
     impl_->showOperand->setObjectName("actionShowSpatialOperand");
     impl_->showOperand->setCheckable(true);
     impl_->showOperand->setChecked(true);
     impl_->showOperand->setToolTip(
-        tr("Wireframe at the published operand position; sweep endpoint, not the swept solid."));
+        tr("Show the operand at its current placement or the endpoint of the last published cut."));
     ui_->menuView->addAction(impl_->showOperand);
     connect(impl_->showOperand, &QAction::toggled, this,
             [this]
             {
                 refreshSpatialFrame();
             });
+    const auto addPlacement = [this](const QString& title, const char* name, bool reuse)
+    {
+        auto* action = new QAction(title, this);
+        action->setObjectName(name);
+        ui_->menuEdit->addAction(action);
+        connect(action, &QAction::triggered, this,
+                [this, reuse]
+                {
+                    if (spatialPreviewPending())
+                        return;
+                    if (const auto settings = gaRequestSpatialPlacement(this))
+                        (void)placeSelectedOperand(*settings, reuse);
+                });
+    };
+    addPlacement(tr("Position selected operand (no cutting)..."), "actionPositionSelectedOperand", false);
+    addPlacement(tr("Reposition current operand (no cutting)..."), "actionRepositionOperand", true);
     auto* helix = new QAction(tr("Generate helical mesh..."), this);
     helix->setObjectName("actionGenerateHelicalMesh");
     ui_->menuEdit->addAction(helix);
@@ -1133,6 +1150,45 @@ bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partiti
     impl_->poseProgress->hide();
     statusBar()->showMessage(tr("Preparing Sphere stock and partitions..."));
     return true;
+}
+
+bool geomart::GeometryArtistMain::placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned)
+{
+    if (spatialPreviewPending())
+        return false;
+    try
+    {
+        ga::coordinates::RigidPose pose;
+        pose.translation = {settings.translation[0], settings.translation[1], settings.translation[2]};
+        pose.rotation = ga::coordinates::axisAngle({settings.axis[0], settings.axis[1], settings.axis[2]},
+                                                   settings.rotationRadians);
+        ga::coordinates::FrameTransformSnapshot path;
+        path.steps.push_back({pose, false});
+        bool accepted = false;
+        if (reusePositioned)
+            accepted = impl_->preview->repositionOperand(std::move(path));
+        else if (auto* item = impl_->importedMeshes->currentItem())
+        {
+            const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
+            accepted = impl_->preview->placeOperand(impl_->data.access(impl_->artifacts.dataHandle(artifact)),
+                                                    std::move(path));
+        }
+        if (!accepted)
+        {
+            statusBar()->showMessage(reusePositioned ? tr("Place or cut with an operand first.")
+                                                     : tr("Select an imported operand first."));
+            return false;
+        }
+        impl_->fitNextPublication = false;
+        impl_->poseProgress->hide();
+        statusBar()->showMessage(tr("Preparing operand placement; stock is unchanged."));
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
 }
 
 bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& settings)

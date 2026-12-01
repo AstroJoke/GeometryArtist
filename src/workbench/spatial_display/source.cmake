@@ -14,7 +14,9 @@ list(APPEND GA_SPATIAL_DISPLAY_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialPo
 set(GA_SPATIAL_POSE_REPORT_TEST_SOURCES ${CMAKE_CURRENT_LIST_DIR}/tests/GASpatialPoseReportTests.cpp)
 
 list(APPEND GA_SPATIAL_DISPLAY_HEADERS ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialOperandDisplay.h
+    ${CMAKE_CURRENT_LIST_DIR}/include/GASpatialOperandSnapshot.h
     ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialMeshProjection.h)
 list(APPEND GA_SPATIAL_DISPLAY_SOURCES ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialOperandDisplay.cpp
+    ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialOperandSnapshot.cpp
     ${CMAKE_CURRENT_LIST_DIR}/src/GASpatialMeshProjection.cpp)
 set(GA_SPATIAL_OPERAND_DISPLAY_TESTS ${CMAKE_CURRENT_LIST_DIR}/tests/GASpatialOperandDisplayTests.cpp)

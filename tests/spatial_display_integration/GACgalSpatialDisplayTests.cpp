@@ -276,6 +276,85 @@ void mixedPreview()
                 gaPoseReportMarkdown(cancelled).find("| Convex translation | 1 | 0 |") != std::string::npos,
             "Cancelled mixed run lost its published placement or counted the pending sweep");
 }
+void nonCuttingPlacement()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(!model.repositionOperand({}), "Missing placement accepted");
+    require(model.placeOperand(cube(0, 1), {}), "Placement without stock");
+    drain();
+    require(model.capturePositionedOperand() && model.operandDisplay() &&
+                model.frame().meshes.empty(),
+            "Free placement created stock or cut endpoint");
+    require(model.load(cube(0, 2)), "Placement stock");
+    drain();
+    require(!model.capturePositionedOperand(), "Load retained obsolete placement");
+    require(model.subdivide(1), "Placement partition");
+    drain();
+    const auto frame = model.frame();
+    const auto revision = model.captureMesh().revision();
+    ga::coordinates::FrameTransformSnapshot first;
+    first.steps = {{{{5, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, std::acos(-1) / 2)}, false}};
+    require(model.placeOperand(cube(0, 1), first), "Rotated placement");
+    require(!model.placeOperand(cube(0, 1), {}), "Placement not exclusive");
+    drain();
+    auto active = model.capturePositionedOperand();
+    require(active && model.captureMesh().revision() == revision &&
+                model.frame().meshes.size() == 8 && model.operandDisplay(),
+            "Placement changed stock or cut history");
+    for (std::size_t i = 0; i < frame.meshes.size(); ++i)
+        require(model.frame().meshes[i].id == frame.meshes[i].id &&
+                    model.frame().meshes[i].geometry == frame.meshes[i].geometry,
+                "Placement rebuilt stock display");
+    const auto overlay = model.operandDisplay()->geometry;
+    auto placed = active->prepare(*motion);
+    require(placed.status == GAGeometryStatus::Success && std::abs(placed.geometry->bounds()->min[0] - 4) < 1e-12 &&
+                std::abs(placed.geometry->bounds()->max[0] - 5) < 1e-12,
+            "Absolute placement order wrong");
+    const auto source = active->request().source;
+    require(model.repositionOperand({}), "Reposition original source");
+    drain();
+    require(model.operandDisplay()->geometry == overlay && model.capturePositionedOperand()->request().source == source &&
+                model.capturePositionedOperand()->prepare(*motion).geometry->bounds()->min[0] == 0,
+            "Reposition reimported or accumulated previous transform");
+    auto invalid = first;
+    invalid.steps.front().localToParent.rotation = {0, 0, 0, 0};
+    require(model.repositionOperand(invalid), "Invalid placement fixture");
+    drain();
+    require(!model.error().empty() && model.capturePositionedOperand()->request().localToScene.steps.empty() &&
+                model.captureMesh().revision() == revision,
+            "Failed placement changed published state");
+    require(model.repositionOperand(first), "Cancel placement fixture");
+    model.cancel();
+    drain();
+    require(model.capturePositionedOperand()->request().localToScene.steps.empty(), "Cancelled placement published");
+    require(model.subtract(cube(-1, 1)), "Static cut");
+    drain();
+    const auto cutSource = model.capturePositionedOperand()->request().source;
+    require(cutSource != source && model.repositionOperand(first), "Reposition the last cutting operand");
+    drain();
+    require(model.capturePositionedOperand()->request().source == cutSource &&
+                model.frame().meshes.size() == 7, "Moving the last cutter changed the stock");
+
+    GASpatialPreviewSession headless(backend, {}, {}, motion);
+    require(headless.placeOperand(cube(0, 1), first), "Headless placement");
+    while (headless.pending())
+    {
+        headless.poll();
+        headless.wait();
+    }
+    require(headless.capturePositionedOperand() && !headless.operandDisplay(),
+            "Native placement incorrectly depends on the optional wireframe");
+}
 void operandPoseDisplay()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -443,6 +522,7 @@ int main()
         resultSnapshot();
         posePreview();
         mixedPreview();
+        nonCuttingPlacement();
         operandPoseDisplay();
     }
     catch (const std::exception& e)

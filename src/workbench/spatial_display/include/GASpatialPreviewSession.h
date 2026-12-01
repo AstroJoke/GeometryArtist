@@ -3,6 +3,7 @@
 #include "GASpatialPoseSession.h"
 #include "GASpatialDisplayBridge.h"
 #include "GASpatialOperandDisplay.h"
+#include "GASpatialOperandSnapshot.h"
 #include "GASpatialMeshSnapshot.h"
 
 // The request owns its coordinate path and either waypoints or explicit operations.
@@ -60,6 +61,10 @@ public:
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
     bool load(std::shared_ptr<const GADataObject> data);
     bool subtract(std::shared_ptr<const GADataObject> data);
+    // Absolute scene placement of the original operand, prepared on the worker.
+    bool placeOperand(std::shared_ptr<const GADataObject> data, ga::coordinates::FrameTransformSnapshot placement);
+    bool repositionOperand(ga::coordinates::FrameTransformSnapshot placement);
+    std::optional<GASpatialOperandSnapshot> capturePositionedOperand() const;
     bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
     GASpatialPreviewPoseState poseState() const;
     bool subdivide(unsigned depth = 1);
@@ -78,6 +83,8 @@ public:
 private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
                 std::optional<GASpatialPreviewMotion> motion = {});
+    bool submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
+                         ga::coordinates::FrameTransformSnapshot placement);
     void settlePoseReport();
     class Impl;
     std::unique_ptr<Impl> impl_;
