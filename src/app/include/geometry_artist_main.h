@@ -5,6 +5,7 @@
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+struct GAHelicalMeshRequest;
 #include "GABunnyRunSettings.h"
 #include "GAPoseCutSettings.h"
 #include "GARandomDemoSettings.h"
@@ -51,6 +52,8 @@ public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
     [[nodiscard]] bool runDemoReplay(const QString& path);
+    [[nodiscard]] bool generateHelicalMesh(const GAHelicalMeshRequest& request);
+    [[nodiscard]] QString helicalMeshError() const;
     [[nodiscard]] bool exportSpatialMesh(const QString& path);
     [[nodiscard]] QString spatialMeshExportError() const;
     [[nodiscard]] bool exportDemoReplay(const QString& path);

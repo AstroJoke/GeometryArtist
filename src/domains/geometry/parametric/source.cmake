@@ -1,0 +1,9 @@
+set(GA_PARAMETRIC_HEADERS
+    "${CMAKE_CURRENT_LIST_DIR}/include/GAHelicalMesh.h"
+)
+set(GA_PARAMETRIC_SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/src/GAHelicalMesh.cpp"
+)
+set(GA_PARAMETRIC_TESTS
+    "${CMAKE_CURRENT_LIST_DIR}/tests/GAHelicalMeshTests.cpp"
+)

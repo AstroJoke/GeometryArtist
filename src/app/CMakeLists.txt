@@ -108,7 +108,7 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
             if(TARGET gaQtRhiMeshRender)
                 target_compile_definitions(${appTarget} PRIVATE GA_APP_SPATIAL_PREVIEW)
                 add_dependencies(${appTarget} gaBunnyWindowResource)
-                target_link_libraries(${appTarget} PRIVATE gaRandomDemo gaBunnyDemo gaSphereDemo GeometryArtist::WorkbenchSpatialDisplay
+                target_link_libraries(${appTarget} PRIVATE gaRandomDemo gaBunnyDemo gaSphereDemo GeometryArtist::WorkbenchParametric GeometryArtist::WorkbenchSpatialDisplay
                     GeometryArtist::CgalSpatialMotion GeometryArtist::CgalSpatialGeometry
                     GeometryArtist::QtRhiMeshRender GeometryArtist::VisualizationCore)
             endif()

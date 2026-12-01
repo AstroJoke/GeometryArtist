@@ -2,6 +2,10 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include "GAHelicalMeshSession.h"
+#include <QLabel>
+#include <QPushButton>
+#include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
 #include <limits>
@@ -221,6 +225,73 @@ void checkDemoReport(const QString& directory)
               sphere.value("pose_report").isNull(), "Cancelled setup borrowed the preceding random cuts");
 }
 
+void checkHelicalEntry(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Helix plugin");
+    const auto stock = root + "/helix-stock.off";
+    fixture(stock, cubeOff(-1, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Helix stock");
+    finishPreview(window);
+    const auto initialCamera = window.spatialCameraMatrix();
+    auto* action = window.findChild<QAction*>("actionGenerateHelicalMesh");
+    check(action, "Helix menu missing");
+    bool opened = false, rejectedBadInput = false;
+    QTimer::singleShot(0, &window,
+                       [&]
+                       {
+                           auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+                           opened = dialog && dialog->objectName() == "helicalMeshDialog";
+                           if (!opened)
+                               return;
+                           auto* profile = dialog->findChild<QPlainTextEdit*>("helixProfile");
+                           auto* generate = dialog->findChild<QPushButton*>("helixGenerate");
+                           profile->setPlainText("nan,0\n0,1\n1,0");
+                           generate->click();
+                           rejectedBadInput = !dialog->findChild<QLabel*>("helixInputError")->text().isEmpty();
+                           profile->setPlainText("radial,axial\n0,-0.03\n0.05,0\n0,0.03");
+                           dialog->findChild<QDoubleSpinBox*>("helixTurns")->setValue(.5);
+                           dialog->findChild<QSpinBox*>("helixSamples")->setValue(16);
+                           dialog->findChild<QDoubleSpinBox*>("helixChord")->setValue(0);
+                           generate->click();
+                       });
+    action->trigger();
+    check(opened && rejectedBadInput && window.spatialPreviewPending(), "Helix dialog/validation did not start");
+    check(!window.subdividePreview() && !window.runSphereDemo() && !window.exportSpatialMesh(root + "/busy-helix.off"),
+          "Concurrent helical mutation accepted");
+    finishPreview(window);
+    check(window.helicalMeshError().isEmpty() && window.artifactCount() == 2 && window.dataObjectCount() == 2 &&
+              window.displayedMeshCount() == 1 && window.spatialCameraMatrix() == initialCamera,
+          "Helix did not publish neutral data or replaced stock");
+    check(window.subtractSelectedMesh(), "Generated mesh cannot be used as an operand");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Generated operand difference failed");
+    GAHelicalMeshRequest request;
+    request.profile = {{0, -.03}, {.05, 0}, {0, .03}};
+    request.parameters.radius = .35;
+    request.parameters.lead = .2;
+    request.parameters.turns = .5;
+    request.parameters.segmentsPerTurn = 16;
+    request.parameters.maxRailChordError = 0;
+    check(window.generateHelicalMesh(request), "Cancel helix start");
+    window.findChild<QAction*>("actionReset")->trigger();
+    finishPreview(window);
+    check(window.artifactCount() == 2 && window.dataObjectCount() == 2, "Cancelled helix published data");
+    request.profile.clear();
+    check(window.generateHelicalMesh(request), "Invalid helix not accepted for background validation");
+    finishPreview(window);
+    check(!window.helicalMeshError().isEmpty() && window.artifactCount() == 2, "Failed helix published data");
+    // Generation is independent of the file plugin.
+    geomart::GeometryArtistMain independent;
+    check(!independent.initializeFileImport(root + "/absent-plugin"), "Missing plugin fixture");
+    request.profile = {{0, -.03}, {.05, 0}, {0, .03}};
+    check(independent.generateHelicalMesh(request), "Plugin-free generation rejected");
+    finishPreview(independent);
+    check(independent.helicalMeshError().isEmpty() && independent.artifactCount() == 1 &&
+              independent.previewSelectedMesh(),
+          "Plugin-free generated mesh unavailable");
+    finishPreview(independent);
+}
 void checkMeshExport(const QString& plugin, const QString& root)
 {
     geomart::GeometryArtistMain window;
@@ -965,6 +1036,7 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(!window.findChild<QAction*>("actionChangeTarget")->isEnabled(), "Disabled preview action is active");
     check(!window.findChild<QAction*>("actionRunRandomDemo") && !window.findChild<QAction*>("actionReplayRandomDemo") &&
               !window.findChild<QAction*>("actionExportRandomReplay"), "Random actions present without a preview");
+    check(!window.findChild<QAction*>("actionGenerateHelicalMesh"), "Helix action present without preview");
     check(!window.findChild<QAction*>("actionExportDemoReport"), "Demo report action present without preview");
     check(!window.findChild<QAction*>("actionRunBunnyDemo"), "Bunny command present without preview");
     check(!window.findChild<QAction*>("actionRunSphereDemo"), "Sphere command present without preview");
@@ -1021,6 +1093,7 @@ int main(int argc, char* argv[])
         if (argc >= 2)
         {
 #ifdef GA_APP_SPATIAL_PREVIEW
+            checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
 #endif
             // Repeat construction/import/destruction to exercise plugin ownership order.

@@ -21,6 +21,7 @@
 #include "GARandomDemoController.h"
 #include "GAQtPoseCutDialog.h"
 #include "GAQtSpatialMeshExport.h"
+#include "GAQtHelicalMeshDialog.h"
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
@@ -117,6 +118,7 @@ public:
 #ifdef GA_APP_SPATIAL_PREVIEW
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<GAHelicalMeshSession> helical;
     std::unique_ptr<GAQtSpatialMeshExport> meshExport;
     std::unique_ptr<GASpatialPreviewSession> preview;
     GADemoReplayAssembly replayAssembly;
@@ -159,6 +161,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->helical.reset();
     impl_->meshExport.reset(); // Join before the file service shuts down.
     impl_->replayDemo.reset();
     impl_->randomDemo.reset();
@@ -223,6 +226,7 @@ void geomart::GeometryArtistMain::treatGUI()
         std::make_shared<GACgalSpatialMotionAdapter>());
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
+    impl_->helical = std::make_unique<GAHelicalMeshSession>(std::make_shared<GACgalSpatialGeometryAdapter>(), wakeup);
     impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup);
     impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, wakeup);
@@ -258,6 +262,17 @@ void geomart::GeometryArtistMain::treatAction()
     ui_->actionDoboolean->setText(tr("Subtract selected mesh from preview"));
     ui_->actionReset->setText(tr("Stop current operation"));
     ui_->actionSubdivideMesh->setText(tr("Subdivide preview to depth..."));
+    auto* helix = new QAction(tr("Generate helical mesh..."), this);
+    helix->setObjectName("actionGenerateHelicalMesh");
+    ui_->menuEdit->addAction(helix);
+    connect(helix, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                    return;
+                if (const auto request = gaRequestHelicalMesh(this))
+                    (void)generateHelicalMesh(*request);
+            });
     auto* exportMesh = new QAction(tr("Export current result mesh..."), this);
     exportMesh->setObjectName("actionExportSpatialMesh");
     ui_->menuFile->addAction(exportMesh);
@@ -537,6 +552,13 @@ void geomart::GeometryArtistMain::treatAction()
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
+                if (impl_->helical->pending())
+                {
+                    impl_->helical->cancel();
+                    statusBar()->showMessage(
+                        tr("Cancelling helical generation; waiting for private work to finish..."));
+                    return;
+                }
                 if (impl_->meshExport->pending())
                 {
                     statusBar()->showMessage(tr("Finishing the current result export..."));
@@ -677,6 +699,8 @@ QString geomart::GeometryArtistMain::fileImportError() const
 GAImportResult geomart::GeometryArtistMain::importFile(const QString& filePath)
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
+    if (impl_->helical->pending())
+        return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Helical mesh generation is in progress"};
     if (impl_->meshExport->pending())
         return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Result export is using the file service"};
 #endif
@@ -802,6 +826,47 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
                                              : tr("Result export failed: %1").arg(impl_->meshExport->error()));
             return;
         }
+        if (impl_->helical->pending())
+        {
+            impl_->helical->poll();
+            if (impl_->helical->pending())
+                return;
+            if (auto mesh = impl_->helical->takeMesh())
+            {
+                const auto& report = impl_->helical->report();
+                const auto handle = impl_->data.registe(std::move(mesh));
+                GAArtifactId artifact = GAInvalidArtifactId;
+                try
+                {
+                    artifact = impl_->artifacts.create(GAArtifactType::Mesh, "Helical mesh",
+                                                       "application/x-geometry-artist-data", handle);
+                    if (artifact == GAInvalidArtifactId)
+                        throw std::runtime_error("Cannot publish helical artifact");
+                }
+                catch (...)
+                {
+                    (void)impl_->data.release(handle);
+                    throw;
+                }
+                const auto summary = tr("Helical mesh — %1 vertices, %2 triangles")
+                                         .arg(static_cast<qulonglong>(report.vertices))
+                                         .arg(static_cast<qulonglong>(report.triangles));
+                auto* item = new QListWidgetItem(summary, impl_->importedMeshes);
+                item->setData(Qt::UserRole, QVariant::fromValue(static_cast<qulonglong>(artifact)));
+                item->setToolTip(tr("Generated +Y helix; select as an operand or load into preview."));
+                impl_->importedMeshes->setCurrentItem(item);
+                statusBar()->showMessage(tr("%1; generation %2 ms, validation %3 ms. Stock unchanged.")
+                                             .arg(summary)
+                                             .arg(report.generationMs)
+                                             .arg(report.validationMs));
+            }
+            else
+                statusBar()->showMessage(
+                    impl_->helical->error().empty()
+                        ? tr("Helical generation cancelled.")
+                        : tr("Helical generation failed: %1").arg(QString::fromStdString(impl_->helical->error())));
+            return;
+        }
         if (impl_->preview->poll())
         {
             if (const auto bounds = impl_->preview->bounds())
@@ -916,6 +981,21 @@ bool geomart::GeometryArtistMain::runDemoReplay(const QString& path)
     impl_->poseProgress->hide();
     statusBar()->showMessage(tr("Loading demo replay in the background..."));
     return true;
+}
+
+bool geomart::GeometryArtistMain::generateHelicalMesh(const GAHelicalMeshRequest& request)
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->helical->start(request))
+        return false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Generating and validating helical mesh in background..."));
+    return true;
+}
+QString geomart::GeometryArtistMain::helicalMeshError() const
+{
+    return QString::fromStdString(impl_->helical->error());
 }
 
 bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
@@ -1227,7 +1307,7 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->meshExport->pending() || impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
+    return impl_->helical->pending() || impl_->meshExport->pending() || impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
            impl_->randomDemo->active() || impl_->replayDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
