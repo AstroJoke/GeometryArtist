@@ -24,7 +24,6 @@ target_link_libraries(${PROJECT_NAME}
         Qt6::PrintSupport
         Qt6::OpenGL
         Qt6::OpenGLWidgets
-        ga_scene
 )
 
 target_include_directories(${PROJECT_NAME}

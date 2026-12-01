@@ -1,3 +1,6 @@
+set(GA_CUTTING_DEMO_HEADERS include/GACuttingDemoController.h)
+set(GA_CUTTING_DEMO_SOURCES src/GACuttingDemoController.cpp)
+
 set(GA_SPHERE_DEMO_HEADERS include/GASphereDemoRecipe.h include/GASphereDemoController.h)
 set(GA_SPHERE_DEMO_SOURCES src/GASphereDemoRecipe.cpp src/GASphereDemoController.cpp)
 set(GA_SPHERE_DEMO_TEST_SOURCES tests/GASphereDemoTests.cpp)
@@ -6,6 +9,6 @@ set(GA_BUNNY_DEMO_HEADERS include/GAMeshCarvingRecipe.h include/GABunnyDemoContr
 set(GA_BUNNY_DEMO_SOURCES src/GAMeshCarvingRecipe.cpp src/GABunnyDemoController.cpp)
 set(GA_BUNNY_DEMO_TEST_SOURCES tests/GABunnyDemoTests.cpp)
 
-set(GA_RANDOM_DEMO_HEADERS include/GARandomDemoSettings.h include/GARandomDemoRecipe.h)
-set(GA_RANDOM_DEMO_SOURCES src/GARandomDemoRecipe.cpp)
+set(GA_RANDOM_DEMO_HEADERS include/GARandomDemoSettings.h include/GARandomDemoRecipe.h include/GARandomDemoController.h)
+set(GA_RANDOM_DEMO_SOURCES src/GARandomDemoRecipe.cpp src/GARandomDemoController.cpp)
 set(GA_RANDOM_DEMO_TEST_SOURCES tests/GARandomDemoTests.cpp)

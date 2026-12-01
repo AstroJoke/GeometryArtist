@@ -123,7 +123,6 @@ if(BUILD_TESTING)
 endif()
 
 if(GA_BUILD_APP)
-    add_subdirectory(src/scene_core/ga_scene)
     if(GA_BUILD_QT_RHI_RENDERER AND GA_BUILD_CORE_EXTENSIONS AND GA_BUILD_CGAL_GEOMETRY
        AND GA_BUILD_FILE_IO AND GA_BUILD_WORKBENCH)
         add_subdirectory(src/adapters/render/qt_rhi)

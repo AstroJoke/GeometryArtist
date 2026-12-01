@@ -1,7 +1,16 @@
 include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
+add_library(gaCuttingDemo STATIC ${GA_CUTTING_DEMO_HEADERS} ${GA_CUTTING_DEMO_SOURCES})
+target_include_directories(gaCuttingDemo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(gaCuttingDemo PUBLIC GeometryArtist::WorkbenchSpatialDisplay)
+target_compile_features(gaCuttingDemo PUBLIC cxx_std_20)
+set_target_properties(gaCuttingDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
+if(MSVC)
+    target_compile_options(gaCuttingDemo PRIVATE /utf-8)
+endif()
+
 add_library(gaSphereDemo STATIC ${GA_SPHERE_DEMO_HEADERS} ${GA_SPHERE_DEMO_SOURCES})
 target_include_directories(gaSphereDemo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(gaSphereDemo PUBLIC GeometryArtist::WorkbenchSpatialDisplay PRIVATE GeometryArtist::DataCore GeometryArtist::CoordinateCore)
+target_link_libraries(gaSphereDemo PUBLIC gaCuttingDemo PRIVATE GeometryArtist::DataCore GeometryArtist::CoordinateCore)
 target_compile_features(gaSphereDemo PUBLIC cxx_std_20)
 set_target_properties(gaSphereDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
 if(MSVC)
@@ -37,7 +46,7 @@ endif()
 
 add_library(gaRandomDemo STATIC ${GA_RANDOM_DEMO_HEADERS} ${GA_RANDOM_DEMO_SOURCES})
 target_include_directories(gaRandomDemo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(gaRandomDemo PUBLIC GeometryArtist::WorkbenchSpatialDisplay
+target_link_libraries(gaRandomDemo PUBLIC gaCuttingDemo
     PRIVATE GeometryArtist::DataCore GeometryArtist::CoordinateCore)
 target_compile_features(gaRandomDemo PUBLIC cxx_std_20)
 set_target_properties(gaRandomDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)

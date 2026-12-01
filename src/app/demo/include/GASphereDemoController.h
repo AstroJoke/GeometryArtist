@@ -1,36 +1,35 @@
 #pragma once
 #include "GASphereDemoRecipe.h"
 
-// The owner polls the preview and then advances the demo after pending work drains.
 class GASphereDemoController
 {
 public:
     explicit GASphereDemoController(GASpatialPreviewSession& preview)
-        : preview_(preview)
+        : execution_(preview)
     {
     }
-    GASphereDemoController(const GASphereDemoController&) = delete;
-    GASphereDemoController& operator=(const GASphereDemoController&) = delete;
     bool start(GASphereDemoSettings settings = {});
-    void advance();
-    void cancel();
+    void advance()
+    {
+        execution_.advance();
+    }
+    void cancel()
+    {
+        execution_.cancel();
+    }
     bool active() const noexcept
     {
-        return phase_ != Phase::Idle;
+        return execution_.active();
     }
     bool cutting() const noexcept
     {
-        return phase_ == Phase::Cutting;
+        return execution_.cutting();
     }
     const std::string& error() const noexcept
     {
-        return error_;
+        return execution_.error();
     }
 
 private:
-    enum class Phase { Idle, Loading, Partitioning, Cutting, Cancelling };
-    GASpatialPreviewSession& preview_;
-    GASphereDemoRecipe recipe_;
-    Phase phase_ = Phase::Idle;
-    std::string error_;
+    GACuttingDemoController execution_;
 };

@@ -3,6 +3,7 @@
 #ifdef GA_TEST_RANDOM_CGAL
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
+#include "GARandomDemoController.h"
 #endif
 
 #include <cmath>
@@ -10,7 +11,6 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
-#include <utility>
 
 namespace
 {
@@ -83,24 +83,28 @@ void cuts()
 {
     GARandomDemoSettings settings;
     settings.poses = 3;
-    auto recipe = gaRandomDemoRecipe(settings);
     GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
                                     std::make_shared<GACgalSpatialMotionAdapter>());
+    GARandomDemoController demo(preview);
     const auto drain = [&]
     {
-        while (preview.pending())
+        while (preview.pending() || demo.active())
         {
             preview.poll();
+            demo.advance();
             preview.wait();
         }
-        check(preview.error().empty(), "Random recipe failed in preview");
+        check(demo.error().empty() && preview.error().empty(), "Random recipe failed in preview");
     };
-    check(preview.load(recipe.stock), "Cannot load generated stock");
+    check(!demo.start({.poses = 0}) && !demo.error().empty() && !preview.pending(), "Invalid demo started");
+    check(demo.start(settings), "Random demo start failed");
+    check(!demo.start(settings), "Active random demo replaced");
+    demo.cancel();
     drain();
-    check(preview.subdivide(recipe.settings.partitionDepth), "Cannot prepartition generated stock");
+    check(preview.poseState().status == GASpatialPreviewPoseStatus::Idle, "Cancelled load started cutting");
+    check(demo.start(settings), "Random demo restart failed");
     drain();
-    check(preview.runPoses(recipe.operand, std::move(recipe.motion)), "Cannot submit random poses");
-    drain();
+    check(preview.frame().meshes.size() == 8, "Random demo did not publish the requested octree partition");
     const auto state = preview.poseState();
     check(state.status == GASpatialPreviewPoseStatus::Completed && state.report && state.published == settings.poses &&
               state.report->publishedOperations.placements == settings.poses &&
