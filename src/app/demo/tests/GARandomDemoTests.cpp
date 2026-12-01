@@ -159,11 +159,17 @@ void cuts()
     check(!demo.start({.poses = 0}) && !demo.error().empty() && !preview.pending(), "Invalid demo started");
     check(demo.start(settings), "Random demo start failed");
     check(!demo.start(settings), "Active random demo replaced");
+    check(demo.report().status == GADemoRunStatus::Running && demo.report().metadata.scenario == "random" &&
+              !std::get<bool>(demo.report().metadata.parameters.at("replayed")), "Generated run marked as replay");
     const auto accepted = demo.replayText();
     check(!demo.replay(accepted), "Concurrent replay replaced an active run");
     demo.cancel();
     drain();
     check(preview.poseState().status == GASpatialPreviewPoseStatus::Idle, "Cancelled load started cutting");
+    check(demo.report().status == GADemoRunStatus::Cancelled &&
+              demo.report().phaseWallMs.at(static_cast<std::size_t>(GADemoRunStage::Loading)) &&
+              !demo.report().phaseWallMs.at(static_cast<std::size_t>(GADemoRunStage::Cutting)),
+          "Cancelled load recorded cuts");
     check(demo.replayText() == accepted, "Cancellation dropped the accepted input");
     check(demo.start(settings), "Random demo restart failed");
     drain();
@@ -176,10 +182,18 @@ void cuts()
     const auto reference = vertices(preview.frame());
     check(!demo.replay("broken") && demo.replayText() == accepted && vertices(preview.frame()) == reference,
           "Malformed replay changed the accepted input or preview");
+    check(demo.report().status == GADemoRunStatus::Completed && demo.report().requestToSettledMs,
+          "A rejected replay replaced the completed report");
     auto saved = gaReadRandomDemoReplay(accepted);
     ++saved.settings.seed;
     check(demo.replay(gaRandomDemoReplay(saved)), "Replay of stored geometry rejected");
     drain();
+    check(demo.report().status == GADemoRunStatus::Completed &&
+              std::get<bool>(demo.report().metadata.parameters.at("replayed")) &&
+              std::get<std::uint64_t>(demo.report().metadata.parameters.at("seed")) == saved.settings.seed &&
+              demo.report().phaseWallMs.at(static_cast<std::size_t>(GADemoRunStage::Recipe)) &&
+              !demo.report().phaseWallMs.at(static_cast<std::size_t>(GADemoRunStage::Planning)),
+          "Replay report lost the stored seed or recorded planning");
     check(preview.poseState().published == settings.poses && vertices(preview.frame()) == reference,
           "Replayed CGAL cuts differ from the original");
 }

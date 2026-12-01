@@ -130,6 +130,10 @@ void checkSession(const std::filesystem::path& target, GABunnyDemoSettings setti
     check(controller.start(target, settings) && !controller.start(target, settings), "Concurrent planning accepted");
     controller.cancel();
     drain();
+    const auto& run = controller.report();
+    const auto elapsed = [&](GADemoRunStage stage) { return run.phaseWallMs.at(static_cast<std::size_t>(stage)); };
+    check(run.status == GADemoRunStatus::Cancelled && run.requestToSettledMs && elapsed(GADemoRunStage::Planning) &&
+              !elapsed(GADemoRunStage::Loading), "Queued cancellation lost planning time");
     check(preview.frame().meshes.empty(), "Queued cancellation loaded stock");
 
     check(controller.start(target, settings), "Planning restart failed");
@@ -144,6 +148,10 @@ void checkSession(const std::filesystem::path& target, GABunnyDemoSettings setti
           "Planned recipe did not pass through prepartitioning");
     controller.cancel();
     drain();
+    check(run.metadata.scenario == "bunny" && run.status == GADemoRunStatus::Cancelled &&
+              std::get<double>(run.metadata.parameters.at("tool_radius")) == settings.policy.toolRadius &&
+              elapsed(GADemoRunStage::Cutting) && elapsed(GADemoRunStage::Partitioning),
+          "Cancelled Bunny cut lost its accepted settings or phase timings");
     const auto stopped = preview.poseState();
     check(stopped.status == GASpatialPreviewPoseStatus::Cancelled && stopped.published == 3 && stopped.settled &&
               stopped.report && stopped.report->publishedOperations.convexTranslations > 0,
@@ -160,6 +168,10 @@ void checkSession(const std::filesystem::path& target, GABunnyDemoSettings setti
     drain();
     check(!controller.error().empty() && controller.statistics().targetFaces == 0 && sameFrame() &&
               preview.poseState().published == 3, "Planning failure disturbed the published preview");
+
+    check(run.status == GADemoRunStatus::Failed && run.message == controller.error() &&
+              elapsed(GADemoRunStage::Planning) && !elapsed(GADemoRunStage::Cutting),
+          "Failed Bunny plan inherited the previous cutting time");
 
     Fixture corners(.82);
     // With this stock and tool only the eight corners have clearance.
@@ -207,6 +219,9 @@ void checkSession(const std::filesystem::path& target, GABunnyDemoSettings setti
     check(controller.error().empty() && completed.status == GASpatialPreviewPoseStatus::Completed &&
               completed.published == 8 && completed.settled && preview.frame().meshes.size() == 1,
           "Unpartitioned Bunny workflow did not complete");
+    check(run.status == GADemoRunStatus::Completed && elapsed(GADemoRunStage::Loading) &&
+              elapsed(GADemoRunStage::Cutting) && !elapsed(GADemoRunStage::Recipe) &&
+              !elapsed(GADemoRunStage::Partitioning), "Unpartitioned Bunny timings are incorrect");
     const auto carved = preview.frame().meshes.front().geometry;
     auto stock = gaMeshCarvingRecipe(corners.path, cornerPolicy).stock;
     check(preview.load(stock) && !controller.start(corners.path), "Controller replaced busy preview");

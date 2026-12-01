@@ -9,6 +9,10 @@ public:
     {
     }
     bool start(GASphereDemoSettings settings = {});
+    const GADemoRunReport& report() const noexcept
+    {
+        return execution_.report();
+    }
     void advance()
     {
         execution_.advance();

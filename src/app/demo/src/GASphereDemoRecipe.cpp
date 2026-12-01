@@ -64,6 +64,14 @@ GASphereDemoRecipe gaSphereDemoRecipe(GASphereDemoSettings settings)
         throw std::invalid_argument("Unsupported sphere demo partition depth");
     GASphereDemoRecipe result;
     result.partitionDepth = settings.partitionDepth;
+    result.metadata = {"sphere",
+                       {{"level", std::uint64_t(settings.level)},
+                        {"partition_depth", std::uint64_t(settings.partitionDepth)},
+                        {"cutting_planes", std::uint64_t(count)},
+                        {"sphere_radius", SphereRadius},
+                        {"tool_radius", ToolRadius},
+                        {"tool_height", ToolHeight},
+                        {"tool_segments", std::uint64_t(CylinderSegments)}}};
     result.stock = stock();
     result.operand = operand();
     result.motion.policy.mode = GASpatialPoseSequenceMode::IndependentPlacements;

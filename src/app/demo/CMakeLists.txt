@@ -8,6 +8,12 @@ if(MSVC)
     target_compile_options(gaCuttingDemo PRIVATE /utf-8)
 endif()
 
+if(BUILD_TESTING)
+    add_executable(gaDemoRunReportTests ${GA_DEMO_RUN_REPORT_TEST_SOURCES})
+    target_link_libraries(gaDemoRunReportTests PRIVATE gaCuttingDemo)
+    add_test(NAME ga.app.demo_run_report COMMAND gaDemoRunReportTests)
+endif()
+
 add_library(gaSphereDemo STATIC ${GA_SPHERE_DEMO_HEADERS} ${GA_SPHERE_DEMO_SOURCES})
 target_include_directories(gaSphereDemo PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(gaSphereDemo PUBLIC gaCuttingDemo PRIVATE GeometryArtist::DataCore GeometryArtist::CoordinateCore)
@@ -27,7 +33,7 @@ if(TARGET gaCgalSpatialMotion)
     find_package(CGAL 5.6 REQUIRED)
     add_library(gaBunnyDemo STATIC ${GA_BUNNY_DEMO_HEADERS} ${GA_BUNNY_DEMO_SOURCES})
     target_include_directories(gaBunnyDemo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(gaBunnyDemo PUBLIC GeometryArtist::WorkbenchSpatialDisplay GeometryArtist::OperationSessionCore
+    target_link_libraries(gaBunnyDemo PUBLIC gaCuttingDemo GeometryArtist::OperationSessionCore
         PRIVATE CGAL::CGAL GeometryArtist::DataCore GeometryArtist::CoordinateCore)
     target_compile_features(gaBunnyDemo PUBLIC cxx_std_20)
     set_target_properties(gaBunnyDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)

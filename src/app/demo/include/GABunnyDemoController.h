@@ -1,4 +1,5 @@
 #pragma once
+#include "GADemoRunReport.h"
 
 #include "GAMeshCarvingRecipe.h"
 #include "GATaskQueue.h"
@@ -21,6 +22,10 @@ public:
     GABunnyDemoController& operator=(const GABunnyDemoController&) = delete;
 
     bool start(std::filesystem::path target, GABunnyDemoSettings settings = {});
+    const GADemoRunReport& report() const noexcept
+    {
+        return recorder_.report();
+    }
     void advance();
     void cancel();
 
@@ -39,6 +44,7 @@ private:
     GAMeshCarvingRecipe recipe_;
     GAMeshCarvingStatistics statistics_;
     std::string error_;
+    GADemoRunRecorder recorder_;
     std::stop_source cancellation_;
     ga::session::TaskQueue planning_;
 };

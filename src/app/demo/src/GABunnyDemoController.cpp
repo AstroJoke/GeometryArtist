@@ -3,6 +3,31 @@
 #include <exception>
 #include <utility>
 
+namespace
+{
+GADemoRunMetadata gaBunnyDemoMetadata(const std::filesystem::path& target, const GABunnyDemoSettings& settings)
+{
+    const auto targetUtf8 = target.u8string();
+    const auto& p = settings.policy;
+    return {"bunny",
+            {{"partition_depth", std::uint64_t(settings.partitionDepth)},
+             {"orientation", std::string(p.orientation == GACarvingOrientation::ThreeAxes ? "three_axes"
+                                         : p.orientation == GACarvingOrientation::FixedZ  ? "fixed_z"
+                                                                                          : "invalid")},
+             {"cut_during_reorientation", p.cutDuringReorientation},
+             {"maximum_rotation_step_degrees", p.maximumRotationStepDegrees},
+             {"tool_radius", p.toolRadius},
+             {"tool_height", p.toolHeight},
+             {"lateral_pitch", p.lateralPitch},
+             {"layer_pitch", p.layerPitch},
+             {"tool_segments", std::uint64_t(p.toolSegments)},
+             {"maximum_grid_points", std::uint64_t(p.maximumGridPoints)},
+             {"maximum_operations", std::uint64_t(p.maximumOperations)},
+             {"maximum_sweep_refinements", std::uint64_t(p.maximumSweepRefinements)},
+             {"target_path", std::string(targetUtf8.begin(), targetUtf8.end())}}};
+}
+} // namespace
+
 GABunnyDemoController::GABunnyDemoController(GASpatialPreviewSession& preview, ga::session::Wakeup wakeup)
     : preview_(preview)
     , planning_({1}, std::move(wakeup))
@@ -24,6 +49,8 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
         error_ = "Unsupported Bunny partition depth";
         return false;
     }
+    const auto begun = GADemoRunRecorder::Clock::now();
+    auto metadata = gaBunnyDemoMetadata(target, settings);
     auto job = std::make_shared<GAMeshCarvingRecipe>();
     cancellation_ = std::stop_source{};
     ga::session::Operation operation;
@@ -41,27 +68,37 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
             if (done.error)
                 std::rethrow_exception(done.error);
             if (done.status != ga::session::StepStatus::Published || job->cancelled)
+            {
+                const bool cancelled = done.status == ga::session::StepStatus::Cancelled || job->cancelled;
+                recorder_.finish(cancelled ? GADemoRunStatus::Cancelled : GADemoRunStatus::Failed);
                 return;
+            }
+            const auto loading = GADemoRunRecorder::Clock::now();
             if (!preview_.load(job->stock))
             {
                 error_ = "Bunny stock load rejected";
+                recorder_.finish(GADemoRunStatus::Failed, error_);
                 return;
             }
             statistics_ = job->statistics;
             recipe_ = std::move(*job);
+            recorder_.enter(GADemoRunStage::Loading, loading);
             phase_ = Phase::Loading;
         }
         catch (const std::exception& error)
         {
             error_ = error.what();
+            recorder_.finish(GADemoRunStatus::Failed, error_);
         }
         catch (...)
         {
             error_ = "Unknown Bunny planning failure";
+            recorder_.finish(GADemoRunStatus::Failed, error_);
         }
     };
     if (!planning_.submit(std::move(operation)))
         return false;
+    recorder_.start(std::move(metadata), GADemoRunStage::Planning, begun);
     partitionDepth_ = settings.partitionDepth;
     statistics_ = {};
     error_.clear();
@@ -72,7 +109,7 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
 void GABunnyDemoController::advance()
 {
     planning_.poll();
-    if (phase_ == Phase::Idle || phase_ == Phase::Planning || preview_.pending())
+    if (phase_ == Phase::Idle || phase_ == Phase::Planning || planning_.pending() || preview_.pending())
         return;
     if (phase_ != Phase::Cancelling)
         error_ = preview_.error();
@@ -81,6 +118,7 @@ void GABunnyDemoController::advance()
         if (preview_.subdivide(partitionDepth_))
         {
             phase_ = Phase::Partitioning;
+            recorder_.enter(GADemoRunStage::Partitioning);
             return;
         }
         error_ = "Bunny partition rejected";
@@ -90,10 +128,17 @@ void GABunnyDemoController::advance()
         if (preview_.runPoses(recipe_.operand, std::move(recipe_.motion)))
         {
             phase_ = Phase::Cutting;
+            recorder_.enter(GADemoRunStage::Cutting);
             return;
         }
         error_ = "Bunny operations rejected";
     }
+    if (phase_ == Phase::Cancelling)
+        recorder_.finish(GADemoRunStatus::Cancelled);
+    else if (!error_.empty())
+        recorder_.finish(GADemoRunStatus::Failed, error_);
+    else if (phase_ == Phase::Cutting)
+        recorder_.finishCut(preview_.poseState());
     phase_ = Phase::Idle;
     recipe_ = {};
 }
@@ -103,7 +148,7 @@ void GABunnyDemoController::cancel()
     if (phase_ == Phase::Planning)
     {
         // Invalidate even a finished recipe whose completion is still waiting for the owner.
-        phase_ = Phase::Idle;
+        phase_ = Phase::Cancelling;
         cancellation_.request_stop();
         planning_.cancel();
     }

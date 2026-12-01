@@ -83,6 +83,12 @@ int main()
             check(demo.start({1, depth}), "Sphere start failed");
             check(!demo.start(), "Active demo replaced");
             drain(preview, demo);
+            const auto& run = demo.report();
+            check(run.status == GADemoRunStatus::Completed && run.metadata.scenario == "sphere" &&
+                      std::get<std::uint64_t>(run.metadata.parameters.at("cutting_planes")) == 32 &&
+                      std::get<std::uint64_t>(run.metadata.parameters.at("partition_depth")) == depth &&
+                      run.phaseWallMs.at(static_cast<std::size_t>(GADemoRunStage::Partitioning)).has_value() == (depth > 0) &&
+                      run.requestToSettledMs.has_value(), "Sphere settings or phase timings are incorrect");
             const auto report = preview.poseState();
             check(report.status == GASpatialPreviewPoseStatus::Completed && report.published == 32 &&
                       report.planned == 32,
