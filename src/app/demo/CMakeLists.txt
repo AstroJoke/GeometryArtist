@@ -18,7 +18,7 @@ if(TARGET gaCgalSpatialMotion)
     find_package(CGAL 5.6 REQUIRED)
     add_library(gaBunnyDemo STATIC ${GA_BUNNY_DEMO_HEADERS} ${GA_BUNNY_DEMO_SOURCES})
     target_include_directories(gaBunnyDemo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(gaBunnyDemo PUBLIC GeometryArtist::WorkbenchSpatialDisplay
+    target_link_libraries(gaBunnyDemo PUBLIC GeometryArtist::WorkbenchSpatialDisplay GeometryArtist::OperationSessionCore
         PRIVATE CGAL::CGAL GeometryArtist::DataCore GeometryArtist::CoordinateCore)
     target_compile_features(gaBunnyDemo PUBLIC cxx_std_20)
     set_target_properties(gaBunnyDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
@@ -30,6 +30,7 @@ if(TARGET gaCgalSpatialMotion)
         target_link_libraries(gaBunnyDemoTests PRIVATE gaBunnyDemo GeometryArtist::CgalSpatialGeometry
             GeometryArtist::CgalSpatialMotion)
         add_test(NAME ga.app.bunny_planner COMMAND gaBunnyDemoTests)
-        set_tests_properties(ga.app.bunny_planner PROPERTIES TIMEOUT 120)
+        add_test(NAME ga.app.bunny_session COMMAND gaBunnyDemoTests --session)
+        set_tests_properties(ga.app.bunny_session ga.app.bunny_planner PROPERTIES TIMEOUT 120)
     endif()
 endif()

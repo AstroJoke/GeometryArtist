@@ -1,0 +1,44 @@
+#pragma once
+
+#include "GAMeshCarvingRecipe.h"
+#include "GATaskQueue.h"
+
+struct GABunnyDemoSettings
+{
+    static constexpr unsigned MaximumPartitionDepth = 3;
+    unsigned partitionDepth = 3;
+    GAMeshCarvingPolicy policy;
+};
+
+// The preview owner polls the preview and then advances the controller on each wakeup.
+// Keep the preview alive through controller destruction.
+class GABunnyDemoController
+{
+public:
+    explicit GABunnyDemoController(GASpatialPreviewSession& preview, ga::session::Wakeup wakeup = {});
+    ~GABunnyDemoController();
+    GABunnyDemoController(const GABunnyDemoController&) = delete;
+    GABunnyDemoController& operator=(const GABunnyDemoController&) = delete;
+
+    bool start(std::filesystem::path target, GABunnyDemoSettings settings = {});
+    void advance();
+    void cancel();
+
+    bool active() const noexcept { return phase_ != Phase::Idle || planning_.pending(); }
+    bool planning() const noexcept { return phase_ == Phase::Planning; }
+    bool loading() const noexcept { return phase_ == Phase::Loading; }
+    bool cutting() const noexcept { return phase_ == Phase::Cutting; }
+    const std::string& error() const noexcept { return error_; }
+    const GAMeshCarvingStatistics& statistics() const noexcept { return statistics_; }
+
+private:
+    enum class Phase { Idle, Planning, Loading, Partitioning, Cutting, Cancelling };
+    GASpatialPreviewSession& preview_;
+    Phase phase_ = Phase::Idle;
+    unsigned partitionDepth_ = 0;
+    GAMeshCarvingRecipe recipe_;
+    GAMeshCarvingStatistics statistics_;
+    std::string error_;
+    std::stop_source cancellation_;
+    ga::session::TaskQueue planning_;
+};

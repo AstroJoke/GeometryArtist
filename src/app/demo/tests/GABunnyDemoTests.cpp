@@ -1,4 +1,4 @@
-#include "GAMeshCarvingRecipe.h"
+#include "GABunnyDemoController.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 
@@ -7,7 +7,10 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <future>
 #include <stdexcept>
+#include <string_view>
+#include <thread>
 #include <utility>
 
 namespace
@@ -99,6 +102,120 @@ void verifyPrefix(GAMeshCarvingRecipe recipe)
               state.report && state.report->publishedOperations.convexTranslations > 0 && state.report->totals.booleans > 0,
           "Generated placements and sweeps did not reach the CGAL worker");
 }
+template<class Predicate>
+void pumpUntil(GASpatialPreviewSession& preview, GABunnyDemoController& controller, Predicate done)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(90);
+    while (!done())
+    {
+        check(controller.active() || preview.pending(), "Bunny session stopped before the expected phase");
+        check(std::chrono::steady_clock::now() < deadline, "Bunny session timeout");
+        preview.poll();
+        controller.advance();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void checkSession(const std::filesystem::path& target, GABunnyDemoSettings settings)
+{
+    GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
+                                    std::make_shared<GACgalSpatialMotionAdapter>());
+    const auto owner = std::this_thread::get_id();
+    GABunnyDemoController controller(preview);
+    const auto drain = [&]
+    {
+        pumpUntil(preview, controller, [&] { return !controller.active() && !preview.pending(); });
+    };
+    check(!controller.start(target, {4, settings.policy}), "Invalid Bunny partition depth accepted");
+    check(controller.start(target, settings) && !controller.start(target, settings), "Concurrent planning accepted");
+    controller.cancel();
+    drain();
+    check(preview.frame().meshes.empty(), "Queued cancellation loaded stock");
+
+    check(controller.start(target, settings), "Planning restart failed");
+    controller.advance();
+    controller.cancel();
+    drain();
+    check(preview.frame().meshes.empty() && controller.error().empty(), "Cancelled worker replaced stock");
+
+    check(controller.start(target, settings), "Bunny prefix start failed");
+    pumpUntil(preview, controller, [&] { return controller.cutting() && preview.poseState().published == 3; });
+    check(preview.frame().meshes.size() == 8 && controller.statistics().targetFaces > 0,
+          "Planned recipe did not pass through prepartitioning");
+    controller.cancel();
+    drain();
+    const auto stopped = preview.poseState();
+    check(stopped.status == GASpatialPreviewPoseStatus::Cancelled && stopped.published == 3 && stopped.settled &&
+              stopped.report && stopped.report->publishedOperations.convexTranslations > 0,
+          "Cancelled Bunny run lost its published prefix");
+    const auto frame = preview.frame();
+    const auto sameFrame = [&]
+    {
+        const auto current = preview.frame();
+        return current.meshes.size() == frame.meshes.size() &&
+               std::equal(frame.meshes.begin(), frame.meshes.end(), current.meshes.begin(),
+                          [](const auto& a, const auto& b) { return a.geometry == b.geometry; });
+    };
+    check(controller.start(target.string() + ".missing", settings), "Missing target did not reach the planner");
+    drain();
+    check(!controller.error().empty() && controller.statistics().targetFaces == 0 && sameFrame() &&
+              preview.poseState().published == 3, "Planning failure disturbed the published preview");
+
+    Fixture corners(.82);
+    // With this stock and tool only the eight corners have clearance.
+    GAMeshCarvingPolicy cornerPolicy;
+    cornerPolicy.orientation = GACarvingOrientation::FixedZ;
+    cornerPolicy.toolRadius = .24;
+    cornerPolicy.toolHeight = .32;
+    cornerPolicy.lateralPitch = .3;
+    cornerPolicy.layerPitch = .3;
+    {
+        std::promise<void> workerWakeup;
+        auto ready = workerWakeup.get_future();
+        GABunnyDemoController late(preview, [&]
+        {
+            if (std::this_thread::get_id() != owner)
+                workerWakeup.set_value();
+        });
+        check(late.start(corners.path, {0, cornerPolicy}), "Cannot queue corner recipe");
+        late.advance();
+        check(ready.wait_for(std::chrono::seconds(10)) == std::future_status::ready && late.planning(),
+              "Private planning completion did not wake the owner");
+        late.cancel(); // Completion is ready, but the owner has not polled it yet.
+        pumpUntil(preview, late, [&] { return !late.active(); });
+    }
+    check(sameFrame() && preview.poseState().published == 3, "A late plan overwrote the preview after Stop");
+
+    check(controller.start(corners.path, {0, cornerPolicy}), "Cannot retry cancelled plan");
+    pumpUntil(preview, controller, [&] { return controller.loading(); });
+    controller.cancel();
+    drain();
+    check(sameFrame(), "Cancellation published a pending stock replacement");
+    check(controller.start(corners.path, {1, cornerPolicy}), "Cannot start partition cancellation");
+    pumpUntil(preview, controller, [&]
+    {
+        return controller.active() && !controller.planning() && !controller.loading() && !controller.cutting();
+    });
+    controller.cancel();
+    drain();
+    check(preview.poseState().published == 3 && preview.frame().meshes.size() == 1,
+          "Cancelled partition continued into cutting");
+
+    check(controller.start(corners.path, {0, cornerPolicy}), "Cannot restart after partition cancellation");
+    drain();
+    const auto completed = preview.poseState();
+    check(controller.error().empty() && completed.status == GASpatialPreviewPoseStatus::Completed &&
+              completed.published == 8 && completed.settled && preview.frame().meshes.size() == 1,
+          "Unpartitioned Bunny workflow did not complete");
+    const auto carved = preview.frame().meshes.front().geometry;
+    auto stock = gaMeshCarvingRecipe(corners.path, cornerPolicy).stock;
+    check(preview.load(stock) && !controller.start(corners.path), "Controller replaced busy preview");
+    controller.cancel(); // No Bunny run owns this load.
+    drain();
+    check(preview.poseState().published == 8 && preview.frame().meshes.size() == 1 &&
+              preview.frame().meshes.front().geometry != carved,
+          "Idle controller cancelled an independent load");
+}
 } // namespace
 int main(int argc, char** argv)
 {
@@ -110,6 +227,13 @@ int main(int argc, char** argv)
         policy.toolHeight = .4;
         policy.lateralPitch = .35;
         policy.layerPitch = .35;
+        if (argc > 1 && std::string_view(argv[1]) == "--session")
+        {
+            policy.orientation = GACarvingOrientation::FixedZ;
+            checkSession(argc > 2 ? std::filesystem::path(argv[2]) : fixture.path,
+                         {1, argc > 2 ? gaBunnyDetailPolicy(0) : policy});
+            return 0;
+        }
         auto recipe = gaMeshCarvingRecipe(fixture.path, policy);
         verify(recipe);
         check(recipe.statistics.rotationCuts > 0 && recipe.statistics.targetFaces == 12, "Rotation planning missing");
