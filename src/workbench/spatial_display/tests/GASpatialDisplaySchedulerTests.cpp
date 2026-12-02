@@ -161,7 +161,11 @@ void restoreStock()
     GASpatialPreviewSession preview(backend);
     auto data = std::make_shared<GAMeshDataObject>();
     require(!preview.hasInitialStock() && !preview.restoreInitialStock(), "Restore without a successful load");
-    require(preview.load(data), "Restore source load");
+    require(preview.load(data, {4}), "Submit precision to a backend without quantization");
+    drain(preview);
+    require(!preview.error().empty() && backend->imports == 0 && !preview.hasInitialStock(),
+            "Unsupported grid silently imported stock");
+    require(preview.load(data, {}), "Submit binary64 stock to an existing backend");
     drain(preview);
     auto initial = backend->shape;
     const auto imports = backend->imports.load();

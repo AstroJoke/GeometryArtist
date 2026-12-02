@@ -60,6 +60,7 @@ public:
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
     bool load(std::shared_ptr<const GADataObject> data);
+    bool load(std::shared_ptr<const GADataObject> data, GAGeometryInputPrecision precision);
     bool hasInitialStock() const;
     bool restoreInitialStock();
     bool mergePartitions();
@@ -91,7 +92,8 @@ public:
 
 private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
-                std::optional<GASpatialPreviewMotion> motion = {});
+                std::optional<GASpatialPreviewMotion> motion = {},
+                std::optional<GAGeometryInputPrecision> precision = {});
     bool submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
                          ga::coordinates::FrameTransformSnapshot placement, bool cut);
     void settlePoseReport();

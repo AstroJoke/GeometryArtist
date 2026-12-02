@@ -1,5 +1,6 @@
 #pragma once
 #include "GADataTypes.h"
+#include "GAGeometryInputPrecision.h"
 #include "GAGeometryTypes.h"
 #include "GASpatialGrid.h"
 #include "GASpatialHalfspaceFilter.h"
@@ -63,6 +64,12 @@ class IGASpatialGeometryBackend
 public:
     virtual ~IGASpatialGeometryBackend() = default;
     virtual GASpatialGeometryResult importGeometry(const GADataObject& source) const = 0;
+    virtual GASpatialGeometryResult importGeometry(const GADataObject& source, GAGeometryInputPrecision precision) const
+    {
+        if (precision.coordinateDenominator != 0)
+            return {GAGeometryStatus::Unsupported, {}, "Input quantization is unsupported"};
+        return importGeometry(source);
+    }
     virtual GASpatialGeometryResult unite(std::span<const GASpatialGeometry>) const
     {
         return {GAGeometryStatus::Unsupported, {}, "Native union is unsupported"};

@@ -213,6 +213,10 @@ bool GASpatialPreviewSession::load(std::shared_ptr<const GADataObject> data)
 {
     return submit(std::move(data), true);
 }
+bool GASpatialPreviewSession::load(std::shared_ptr<const GADataObject> data, GAGeometryInputPrecision precision)
+{
+    return submit(std::move(data), true, {}, precision);
+}
 bool GASpatialPreviewSession::hasInitialStock() const
 {
     impl_->check();
@@ -327,7 +331,8 @@ GASpatialPreviewPoseState GASpatialPreviewSession::poseState() const
     return impl_->poseState;
 }
 bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, bool replace,
-                                    std::optional<GASpatialPreviewMotion> motion)
+                                    std::optional<GASpatialPreviewMotion> motion,
+                                    std::optional<GAGeometryInputPrecision> precision)
 {
     impl_->check();
     if (!data || pending() || (!replace && impl_->scene->scene().ids().empty()))
@@ -341,7 +346,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     if (!replace)
         job->outputFromScene = impl_->worldToStock();
     ga::session::Operation operation;
-    operation.compute = [job, data = std::move(data), backend = impl_->backend, motion = std::move(motion),
+    operation.compute = [job, data = std::move(data), backend = impl_->backend, motion = std::move(motion), precision,
                          placementBackend = impl_->motion, prepareOperand = impl_->displayPolicy.prepareOperand && !replace]
     {
         const bool explicitOperations = motion && motion->policy.mode == GASpatialPoseSequenceMode::ExplicitOperations;
@@ -352,7 +357,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
             if (!explicitOperations && (motion->waypoints.empty() || !motion->operations.empty()))
                 throw std::invalid_argument("Waypoint mode requires waypoints and no operations");
         }
-        job->result = backend->importGeometry(*data);
+        job->result = precision ? backend->importGeometry(*data, *precision) : backend->importGeometry(*data);
         if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
             throw std::runtime_error(job->result.message.empty() ? "Solid import failed" : job->result.message);
         if (explicitOperations)

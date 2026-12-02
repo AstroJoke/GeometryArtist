@@ -197,6 +197,45 @@ void preview()
     require(model.frame().meshes.size() == 1 && model.bounds() && model.bounds()->min[0] == 3,
             "Replacement bounds or geometry missing");
 }
+void stockImportPrecision()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>(GAGeometryInputPrecision{2});
+    GASpatialPreviewSession preview(backend);
+    std::shared_ptr<const GADataObject> source = cube(-0.375, 0.6875);
+    const auto settle = [&]
+    {
+        while (preview.pending())
+        {
+            preview.poll();
+            preview.wait();
+        }
+    };
+    const auto checkBounds = [&](double low, double high)
+    {
+        const auto bounds = preview.bounds();
+        require(bounds && bounds->min[0] == low && bounds->max[0] == high, "Incorrect stock import precision");
+    };
+    GAGeometryInputPrecision precision{4};
+    require(preview.load(source, precision), "Submit stock with explicit grid");
+    precision.coordinateDenominator = 0;
+    settle();
+    require(preview.error().empty(), "Explicit grid import failed");
+    checkBounds(-0.5, 0.75);
+    require(preview.load(source, precision), "Submit binary64 stock");
+    settle();
+    require(preview.error().empty(), "Explicit binary64 import failed");
+    checkBounds(-0.375, 0.6875);
+    require(preview.load(source), "Submit stock with backend default");
+    settle();
+    require(preview.error().empty(), "Default precision import failed");
+    checkBounds(-0.5, 0.5);
+    const auto frame = preview.frame();
+    require(preview.load(cube(0, 0.125), {1}), "Submit stock that collapses on the grid");
+    settle();
+    require(!preview.error().empty() && preview.frame().meshes.at(0).geometry == frame.meshes.at(0).geometry,
+            "Failed quantized import replaced the stock");
+    checkBounds(-0.5, 0.5);
+}
 void posePreview()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -922,6 +961,7 @@ int main()
         preview();
         resultSnapshot();
         solidExportPreparation();
+        stockImportPrecision();
         posePreview();
         mixedPreview();
         nonCuttingPlacement();

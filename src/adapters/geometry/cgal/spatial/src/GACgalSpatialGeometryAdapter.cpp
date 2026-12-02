@@ -119,9 +119,15 @@ private:
 } // namespace
 GASpatialGeometryResult GACgalSpatialGeometryAdapter::importGeometry(const GADataObject& source) const
 {
+    return importGeometry(source, policy_);
+}
+
+GASpatialGeometryResult GACgalSpatialGeometryAdapter::importGeometry(const GADataObject& source,
+                                                                     GAGeometryInputPrecision precision) const
+{
     try
     {
-        auto resource = std::make_shared<GACgalGeometryAdapter>(policy_);
+        auto resource = std::make_shared<GACgalGeometryAdapter>(precision);
         const auto handle = resource->importGeometry(source);
         if (handle == GAInvalidGeometryHandle)
             return {GAGeometryStatus::InvalidGeometry, {}, "Import failed"};
