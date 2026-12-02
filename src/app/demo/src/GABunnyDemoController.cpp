@@ -21,6 +21,10 @@ GADemoRunMetadata gaBunnyDemoMetadata(const std::filesystem::path& target, const
              {"lateral_pitch", p.lateralPitch},
              {"layer_pitch", p.layerPitch},
              {"tool_segments", std::uint64_t(p.toolSegments)},
+             {"stock_input_denominator", std::uint64_t(p.stockPrecision.coordinateDenominator)},
+             {"operand_input_denominator", std::uint64_t(p.sourcePrecision.coordinateDenominator)},
+             {"translation_input_denominator", std::uint64_t(p.posePrecision.translationDenominator)},
+             {"quaternion_input_denominator", std::uint64_t(p.posePrecision.quaternionDenominator)},
              {"maximum_grid_points", std::uint64_t(p.maximumGridPoints)},
              {"maximum_operations", std::uint64_t(p.maximumOperations)},
              {"maximum_sweep_refinements", std::uint64_t(p.maximumSweepRefinements)},
@@ -82,9 +86,10 @@ bool GABunnyDemoController::start(std::filesystem::path target, GABunnyDemoSetti
                                           {"protection_radius", job->statistics.protectionRadius},
                                           {"worker_planning_ms", job->statistics.planningMilliseconds}});
             auto accepted = std::make_unique<const GACuttingDemoRecipe>(
-                GACuttingDemoRecipe{job->stock, job->operand, job->motion, partitionDepth_, recorder_.report().metadata});
+                GACuttingDemoRecipe{job->stock, job->operand, job->motion, partitionDepth_, recorder_.report().metadata,
+                                    job->stockPrecision});
             const auto loading = GADemoRunRecorder::Clock::now();
-            if (!preview_.load(job->stock))
+            if (!preview_.load(job->stock, job->stockPrecision))
             {
                 error_ = "Bunny stock load rejected";
                 recorder_.finish(GADemoRunStatus::Failed, error_);

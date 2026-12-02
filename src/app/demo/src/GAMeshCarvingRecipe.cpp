@@ -1,5 +1,7 @@
 #include "GAMeshCarvingRecipe.h"
 
+#include "GACgalGeometryAdapter.h"
+#include "GACgalInputPrecision.h"
 #include "GAMeshDataObject.h"
 
 #include <CGAL/AABB_face_graph_triangle_primitive.h>
@@ -7,6 +9,7 @@
 #include <CGAL/AABB_tree.h>
 #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
 #include <CGAL/IO/OFF.h>
+#include <CGAL/Polygon_2_algorithms.h>
 #include <CGAL/Polygon_mesh_processing/self_intersections.h>
 #include <CGAL/Side_of_triangle_mesh.h>
 #include <CGAL/Surface_mesh.h>
@@ -55,9 +58,11 @@ void validate(const GAMeshCarvingPolicy& p)
             "Invalid carving budget");
     require(p.maximumSweepRefinements <= MaximumRefinements, "Invalid sweep refinement budget");
 }
-K::Point_3 exact(Vector3 p)
+K::Point_3 exact(Vector3 p, std::uint32_t denominator)
 {
-    return {p.x, p.y, p.z};
+    using ga::cgal_precision::inputNumber;
+    return {inputNumber<K::FT>(p.x, denominator), inputNumber<K::FT>(p.y, denominator),
+            inputNumber<K::FT>(p.z, denominator)};
 }
 Vector3 passCenter(Vector3 p, unsigned axis)
 {
@@ -114,6 +119,10 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
     validate(p);
     const auto started = std::chrono::steady_clock::now();
     GAMeshCarvingRecipe result;
+    result.stockPrecision = p.stockPrecision;
+    result.motion.sourcePrecision = p.sourcePrecision;
+    result.motion.posePrecision = p.posePrecision;
+    const auto translationDenominator = p.posePrecision.translationDenominator;
     const auto cancelled = [&]
     {
         if (!cancellation.stop_requested())
@@ -155,11 +164,14 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
     CGAL::Side_of_triangle_mesh<Mesh, K> side(tree);
     std::vector<double> positions;
     std::vector<std::uint32_t> indices;
+    std::vector<K::Point_2> toolRing;
     K::FT radiusSquared = 0;
     const auto vertex = [&](double x, double y, double z)
     {
         positions.insert(positions.end(), {x, y, z});
-        const auto actual = exact({x, y, z});
+        const auto actual = exact({x, y, z}, p.sourcePrecision.coordinateDenominator);
+        if (toolRing.size() < p.toolSegments)
+            toolRing.emplace_back(actual.x(), actual.y());
         radiusSquared =
             std::max(radiusSquared, K::FT(actual.x() * actual.x() + actual.y() * actual.y() + actual.z() * actual.z()));
     };
@@ -180,6 +192,9 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
     }
     // Exact quaternion rotations preserve the enclosing radius of the submitted vertices.
     result.operand = makeMesh("Bunny centered cylinder", positions, indices);
+    require(CGAL::is_convex_2(toolRing.begin(), toolRing.end()), "Input precision produced a nonconvex tool");
+    GACgalGeometryAdapter validator(p.sourcePrecision);
+    require(validator.importGeometry(*result.operand) != GAInvalidGeometryHandle, "Invalid tool at the selected precision");
     result.stock = makeMesh(
         "Bunny cube", {-1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1},
         {0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7});
@@ -213,7 +228,7 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
                                                     -StockHalfExtent + 2 * StockHalfExtent * y / (xy - 1),
                                                     -StockHalfExtent + 2 * StockHalfExtent * z / (zCount - 1)},
                                                    axis);
-                    const auto exactCenter = exact(center);
+                    const auto exactCenter = exact(center, translationDenominator);
                     ++result.statistics.testedPositions;
                     if (tree.squared_distance(exactCenter) <= radiusSquared ||
                         side(exactCenter) != CGAL::ON_UNBOUNDED_SIDE)
@@ -255,11 +270,16 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
                     if (adjacent)
                     {
                         const auto start = lastSafe.translation;
-                        const Vector3 delta{center.x - start.x, center.y - start.y, center.z - start.z};
-                        const auto a = exact(start);
-                        // The backend adds the supplied double displacement to the start in exact arithmetic.
-                        const auto b = a + K::Vector_3(delta.x, delta.y, delta.z);
-                        if (clearTranslation(tree, a, b, radiusSquared, p.maximumSweepRefinements, cancellation))
+                        const auto a = exact(start, translationDenominator);
+                        Vector3 delta{center.x - start.x, center.y - start.y, center.z - start.z};
+                        if (translationDenominator)
+                        {
+                            const auto travel = exactCenter - a;
+                            delta = {CGAL::to_double(travel.x()), CGAL::to_double(travel.y()), CGAL::to_double(travel.z())};
+                        }
+                        // The worker converts the start and the submitted displacement separately.
+                        const auto b = a + (exact(delta, translationDenominator) - CGAL::ORIGIN);
+                        if (b != a && clearTranslation(tree, a, b, radiusSquared, p.maximumSweepRefinements, cancellation))
                         {
                             operation = {lastSafe, GASpatialMotionOperation::ConvexTranslation, delta};
                             ++result.statistics.translationSweeps;

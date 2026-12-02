@@ -10,6 +10,7 @@
 #include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
+#include "GAMeshCarvingRecipe.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -1118,14 +1119,15 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
             auto* axes = dialog->findChild<QCheckBox*>("bunnyAxes");
             auto* cut = dialog->findChild<QCheckBox*>("bunnyCut");
             auto* angle = dialog->findChild<QDoubleSpinBox*>("bunnyAngle");
-            if (!(detail && depth && axes && cut && angle))
+            auto* precision = dialog->findChild<QCheckBox*>("bunnyQuantizeInput");
+            if (!(detail && depth && axes && cut && angle && precision))
             {
                 dialog->reject();
                 return;
             }
             defaults = detail->count() == 2 && detail->currentIndex() == 0 && depth->value() == 3 &&
                        depth->minimum() == 0 && depth->maximum() == 3 && axes->isChecked() && cut->isChecked() &&
-                       angle->value() == 5 && angle->minimum() == 1 && angle->maximum() == 90;
+                       precision->isChecked() && angle->value() == 5 && angle->minimum() == 1 && angle->maximum() == 90;
             axes->setChecked(false);
             dependencies = !cut->isEnabled() && !angle->isEnabled();
             axes->setChecked(true);
@@ -1138,6 +1140,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
             angle->setValue(settings.rotationStepDegrees);
             cut->setChecked(settings.cutDuringReorientation);
             axes->setChecked(settings.threeAxes);
+            precision->setChecked(settings.quantizeInput);
             if (accept)
                 dialog->accept();
             else
@@ -1189,6 +1192,17 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
         const auto bunny = gaReadDemoReplay(readDemoFile(replay).toStdString());
         check(bunny.metadata.scenario == "bunny" && bunny.motion.operations.size() == std::size_t(json.value("planned").toInt()),
               "Stopped Bunny replay lost the unexecuted suffix");
+        const auto coordinate = settings.quantizeInput ? GAMeshCarvingPolicy::DefaultCoordinateDenominator : 0u;
+        const auto quaternion = settings.quantizeInput ? GAMeshCarvingPolicy::DefaultQuaternionDenominator : 0u;
+        const auto params = demo.value("parameters").toObject();
+        check(bunny.stockPrecision == GAGeometryInputPrecision{coordinate} &&
+                  bunny.motion.sourcePrecision == GAGeometryInputPrecision{coordinate} &&
+                  bunny.motion.posePrecision == ga::coordinates::PoseInputPrecision{coordinate, quaternion} &&
+                  params.value("stock_input_denominator").toInteger(-1) == coordinate &&
+                  params.value("operand_input_denominator").toInteger(-1) == coordinate &&
+                  params.value("translation_input_denominator").toInteger(-1) == coordinate &&
+                  params.value("quaternion_input_denominator").toInteger(-1) == quaternion,
+              "Bunny menu precision differs from the saved recipe or run report");
         return json.value("planned").toInt();
     };
     const int coarse = prefix({0, 1, true, true, 90});
@@ -1198,7 +1212,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
     // The coarse preset uses 21 layers, each with three axis passes. Each turn is at most 180 degrees.
     check(coarse > withoutTurns && coarse - withoutTurns <= 2 * (21 * 3 - 1),
           "Disabling turn cuts or changing the maximum angle did not affect the plan");
-    const int fine = prefix({1, 0, false, false, 5});
+    const int fine = prefix({1, 0, false, false, 5, false});
     check(fine > coarse && fine < 27000 && window.displayedMeshCount() == 1,
           "Fine fixed-Z settings did not reach the planner");
     std::cout << "Bunny planned operations: coarse with turns " << coarse << ", without turns " << withoutTurns

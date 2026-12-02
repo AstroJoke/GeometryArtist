@@ -656,6 +656,14 @@ void geomart::GeometryArtistMain::treatAction()
                 angle.setValue(defaults.rotationStepDegrees);
                 angle.setSuffix(tr(" degrees"));
                 layout.addRow(tr("Maximum rotation step"), &angle);
+                QCheckBox precision;
+                precision.setObjectName("bunnyQuantizeInput");
+                precision.setChecked(defaults.quantizeInput);
+                precision.setToolTip(tr("Round stock and tool coordinates and pose translations to 1/%1, "
+                                        "and quaternion components to 1/%2. Clear to retain binary64 input.")
+                                         .arg(GAMeshCarvingPolicy::DefaultCoordinateDenominator)
+                                         .arg(GAMeshCarvingPolicy::DefaultQuaternionDenominator));
+                layout.addRow(tr("Use fixed input precision"), &precision);
                 const auto updateTurnControls = [&]
                 {
                     cut.setEnabled(axes.isChecked());
@@ -670,7 +678,7 @@ void geomart::GeometryArtistMain::treatAction()
                 if (dialog.exec() == QDialog::Accepted)
                     (void)runBunnyDemo({static_cast<unsigned>(detail.currentIndex()),
                                         static_cast<unsigned>(depth.value()), axes.isChecked(), cut.isChecked(),
-                                        angle.value()});
+                                        angle.value(), precision.isChecked()});
             });
     auto* sphere = new QAction(tr("Run Sphere demo..."), this);
     sphere->setObjectName("actionRunSphereDemo");
@@ -1326,6 +1334,12 @@ bool geomart::GeometryArtistMain::runBunnyDemo(GABunnyRunSettings settings)
             settings.threeAxes ? GACarvingOrientation::ThreeAxes : GACarvingOrientation::FixedZ;
         request.policy.cutDuringReorientation = settings.cutDuringReorientation;
         request.policy.maximumRotationStepDegrees = settings.rotationStepDegrees;
+        if (!settings.quantizeInput)
+        {
+            request.policy.stockPrecision = {};
+            request.policy.sourcePrecision = {};
+            request.policy.posePrecision = {};
+        }
         const auto path = QDir(QCoreApplication::applicationDirPath()).filePath("resources/bunny/stanford_bunny_sealed.off");
         if (!impl_->bunnyDemo->start(QFileInfo(path).filesystemFilePath(), request))
         {

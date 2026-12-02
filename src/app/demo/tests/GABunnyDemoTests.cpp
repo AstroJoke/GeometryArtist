@@ -1,5 +1,6 @@
 #include "GABunnyDemoController.h"
 #include "GADemoReplay.h"
+#include "GADataObject.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 
@@ -52,12 +53,16 @@ void verify(const GAMeshCarvingRecipe& recipe)
     check(!recipe.cancelled && !recipe.motion.operations.empty(), "No carving plan");
     check(recipe.motion.waypoints.empty() && recipe.motion.policy.mode == GASpatialPoseSequenceMode::ExplicitOperations,
           "Not explicit operations");
+    const auto quantize = [d = recipe.motion.posePrecision.translationDenominator](double v) -> long double
+    {
+        return d ? static_cast<long double>(std::round(v * d)) / d : v;
+    };
     std::size_t sweeps = 0;
     for (const auto& op : recipe.motion.operations)
     {
         const auto a = op.pose.translation;
-        const long double begin[] = {a.x, a.y, a.z};
-        const long double delta[] = {op.translation.x, op.translation.y, op.translation.z};
+        const long double begin[] = {quantize(a.x), quantize(a.y), quantize(a.z)};
+        const long double delta[] = {quantize(op.translation.x), quantize(op.translation.y), quantize(op.translation.z)};
         long double distance2 = 0;
         unsigned varying = 0;
         for (unsigned i = 0; i < 3; ++i)
@@ -81,7 +86,7 @@ void verify(const GAMeshCarvingRecipe& recipe)
 }
 void verifyPrefix(GAMeshCarvingRecipe recipe)
 {
-    const auto text = gaDemoReplay({recipe.stock, recipe.operand, recipe.motion, 0, {"bunny", {}}});
+    const auto text = gaDemoReplay({recipe.stock, recipe.operand, recipe.motion, 0, {"bunny", {}}, recipe.stockPrecision});
     auto restored = gaReadDemoReplay(text);
     check(restored.motion.operations.size() == recipe.motion.operations.size() && gaDemoReplay(restored) == text,
           "Bunny plan changed during replay round trip");
@@ -96,7 +101,8 @@ void verifyPrefix(GAMeshCarvingRecipe recipe)
         }
         check(preview.error().empty(), "Preview failed to execute the carving recipe");
     };
-    check(preview.load(restored.stock), "Cannot load generated stock");
+    check(restored.stockPrecision == recipe.stockPrecision && preview.load(restored.stock, *restored.stockPrecision),
+          "Cannot load generated stock");
     drain();
     check(recipe.motion.operations.size() >= 3, "Missing carving prefix");
     restored.motion.operations.resize(3);
@@ -123,8 +129,18 @@ void pumpUntil(GASpatialPreviewSession& preview, GABunnyDemoController& controll
 
 void checkSession(const std::filesystem::path& target, GABunnyDemoSettings settings)
 {
-    GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
-                                    std::make_shared<GACgalSpatialMotionAdapter>());
+    struct RecordingBackend : GACgalSpatialGeometryAdapter
+    {
+        mutable std::optional<GAGeometryInputPrecision> stockImport;
+        GASpatialGeometryResult importGeometry(const GADataObject& source, GAGeometryInputPrecision precision) const override
+        {
+            if (source.name() == "Bunny cube")
+                stockImport = precision;
+            return GACgalSpatialGeometryAdapter::importGeometry(source, precision);
+        }
+    };
+    auto backend = std::make_shared<RecordingBackend>();
+    GASpatialPreviewSession preview(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>());
     const auto owner = std::this_thread::get_id();
     GABunnyDemoController controller(preview);
     const auto drain = [&]
@@ -158,6 +174,11 @@ void checkSession(const std::filesystem::path& target, GABunnyDemoSettings setti
               elapsed(GADemoRunStage::Cutting) && elapsed(GADemoRunStage::Partitioning),
           "Cancelled Bunny cut lost its accepted settings or phase timings");
     const auto stopped = preview.poseState();
+    check(stopped.sourcePrecision == settings.policy.sourcePrecision && stopped.posePrecision == settings.policy.posePrecision,
+          "Bunny cut used a different input precision than the planner");
+    check(backend->stockImport == settings.policy.stockPrecision && controller.acceptedRecipe() &&
+              controller.acceptedRecipe()->stockPrecision == backend->stockImport,
+          "The recorded Bunny stock precision differs from the requested import");
     check(stopped.status == GASpatialPreviewPoseStatus::Cancelled && stopped.published == 3 && stopped.settled &&
               stopped.report && stopped.report->publishedOperations.convexTranslations > 0,
           "Cancelled Bunny run lost its published prefix");
@@ -247,6 +268,9 @@ int main(int argc, char** argv)
         policy.toolHeight = .4;
         policy.lateralPitch = .35;
         policy.layerPitch = .35;
+        policy.stockPrecision = {23};
+        policy.sourcePrecision = {40};
+        policy.posePrecision = {7, 32};
         if (argc > 1 && std::string_view(argv[1]) == "--session")
         {
             policy.orientation = GACarvingOrientation::FixedZ;
@@ -256,6 +280,26 @@ int main(int argc, char** argv)
         }
         auto recipe = gaMeshCarvingRecipe(fixture.path, policy);
         verify(recipe);
+        // The furthest rounded ring vertex has grid coordinates (11, 5, 8).
+        check(std::abs(recipe.statistics.protectionRadius - std::sqrt(210.) / 40) < 1e-12,
+              "Clearance used the radius of the unquantized tool");
+        check(recipe.stockPrecision == policy.stockPrecision && recipe.motion.sourcePrecision == policy.sourcePrecision &&
+                  recipe.motion.posePrecision == policy.posePrecision, "Generated recipe lost its precision");
+        for (auto denominator : {1u, 6u})
+        {
+            auto invalid = policy;
+            invalid.sourcePrecision = {denominator};
+            bool rejected = false;
+            try
+            {
+                (void)gaMeshCarvingRecipe(fixture.path, invalid);
+            }
+            catch (const std::invalid_argument&)
+            {
+                rejected = true;
+            }
+            check(rejected, "A collapsed or nonconvex quantized tool passed planning");
+        }
         check(recipe.statistics.rotationCuts > 0 && recipe.statistics.targetFaces == 12, "Rotation planning missing");
         policy.cutDuringReorientation = false;
         auto noRotation = gaMeshCarvingRecipe(fixture.path, policy);
