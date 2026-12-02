@@ -11,6 +11,13 @@ void validate(const GACuttingDemoRecipe& recipe)
     if (!recipe.stock || !recipe.operand || recipe.partitionDepth > GACuttingDemoController::MaximumPartitionDepth)
         throw std::invalid_argument("Invalid cutting demo recipe");
 }
+
+bool loadStock(GASpatialPreviewSession& preview, const GACuttingDemoRecipe& recipe)
+{
+    if (recipe.stockPrecision)
+        return preview.load(recipe.stock, *recipe.stockPrecision);
+    return preview.load(recipe.stock);
+}
 }
 
 GACuttingDemoController::~GACuttingDemoController()
@@ -53,7 +60,7 @@ bool GACuttingDemoController::startBackground(std::function<GACuttingDemoRecipe(
                 throw std::runtime_error("Demo preparation did not complete");
             recorder_.metadata(std::move(job->recipe.metadata));
             const auto loading = GADemoRunRecorder::Clock::now();
-            if (!preview_.load(job->recipe.stock))
+            if (!loadStock(preview_, job->recipe))
                 throw std::runtime_error("Prepared demo stock load rejected");
             accepted_ = std::move(job->snapshot);
             recipe_ = std::move(job->recipe);
@@ -93,7 +100,7 @@ bool GACuttingDemoController::start(const std::function<GACuttingDemoRecipe()>& 
         validate(recipe);
         auto accepted = std::make_unique<const GACuttingDemoRecipe>(recipe);
         const auto loading = GADemoRunRecorder::Clock::now();
-        if (!preview_.load(recipe.stock))
+        if (!loadStock(preview_, recipe))
         {
             error_ = "Cutting demo stock load rejected";
             return false;

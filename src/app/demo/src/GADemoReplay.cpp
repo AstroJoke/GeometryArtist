@@ -19,7 +19,8 @@ using namespace ga::coordinates;
 using ga::demo::checkReplayCancelled;
 constexpr std::size_t MaximumVertices = 4096, MaximumIndices = 65536, MaximumFields = 128, MaximumString = 4096;
 constexpr std::size_t Dimensions = 3, TriangleSize = 3, MaximumSamples = 1'000'000;
-constexpr unsigned SchemaVersion = 1;
+constexpr unsigned BaseVersion = 1, CutFlagVersion = 2, EndpointFlagVersion = 3;
+constexpr unsigned PrecisionVersion = 4, InheritedPrecisionVersion = 5;
 void require(bool ok, const char* message)
 {
     if (!ok)
@@ -38,6 +39,31 @@ void expect(std::istream& in, const char* expected)
 {
     std::string token;
     require(bool(in >> std::setw(64) >> token) && token == expected, "Invalid demo replay structure");
+}
+// A missing mesh override inherits the backend policy. Numeric zero preserves the input coordinates.
+std::optional<GAGeometryInputPrecision> readMeshPrecision(std::istream& in, unsigned version)
+{
+    if (version >= InheritedPrecisionVersion && (in >> std::ws).peek() == 'i')
+    {
+        expect(in, "inherit");
+        return std::nullopt;
+    }
+    return GAGeometryInputPrecision{integer<std::uint32_t>(in)};
+}
+void writeMeshPrecision(std::ostream& out, const std::optional<GAGeometryInputPrecision>& precision)
+{
+    if (precision)
+        out << precision->coordinateDenominator;
+    else
+        out << "inherit";
+}
+unsigned replayVersion(const GACuttingDemoRecipe& recipe)
+{
+    if (recipe.stockPrecision && recipe.motion.sourcePrecision)
+        return PrecisionVersion;
+    if (recipe.stockPrecision || recipe.motion.sourcePrecision || recipe.motion.posePrecision != PoseInputPrecision{})
+        return InheritedPrecisionVersion;
+    return BaseVersion;
 }
 double number(std::istream& in)
 {
@@ -131,8 +157,6 @@ std::shared_ptr<const GADataObject> readMesh(std::istream& in, std::stop_token t
 }
 void validMotion(const GASpatialPreviewMotion& motion)
 {
-    require(!motion.sourcePrecision, "This replay format cannot encode operand import precision");
-    require(motion.posePrecision == ga::coordinates::PoseInputPrecision{}, "This replay format cannot encode pose precision");
     const PoseSamplingPolicy defaults;
     const auto& sampling = motion.policy.sampling;
     require(sampling.maximumTranslationStep == defaults.maximumTranslationStep &&
@@ -173,7 +197,17 @@ std::string gaDemoReplay(const GACuttingDemoRecipe& recipe)
     std::ostringstream out;
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
-    out << "GA_CUTTING_DEMO " << SchemaVersion << '\n' << recipe.partitionDepth << '\n';
+    const auto version = replayVersion(recipe);
+    out << "GA_CUTTING_DEMO " << version << '\n' << recipe.partitionDepth << '\n';
+    if (version >= PrecisionVersion)
+    {
+        out << "PRECISION ";
+        writeMeshPrecision(out, recipe.stockPrecision);
+        out << ' ';
+        writeMeshPrecision(out, recipe.motion.sourcePrecision);
+        out << ' ' << recipe.motion.posePrecision.translationDenominator << ' '
+            << recipe.motion.posePrecision.quaternionDenominator << '\n';
+    }
     out << "METADATA " << std::quoted(recipe.metadata.scenario) << ' ' << recipe.metadata.parameters.size() << '\n';
     for (const auto& [key, value] : recipe.metadata.parameters)
     {
@@ -223,6 +257,8 @@ std::string gaDemoReplay(const GACuttingDemoRecipe& recipe)
             writePose(out, op.pose);
             // Store the submitted scene displacement independently of adjacent poses.
             out << ' ' << op.translation.x << ' ' << op.translation.y << ' ' << op.translation.z;
+            if (version >= PrecisionVersion)
+                out << " 1 0"; // Cutting operation, displacement specified without endpoints.
             out << '\n';
         }
     out << "END\n";
@@ -237,10 +273,19 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text, std::stop_token toke
     std::istringstream in{std::string(text)};
     in.imbue(std::locale::classic());
     expect(in, "GA_CUTTING_DEMO");
-    require(integer<unsigned>(in) == SchemaVersion, "Unsupported demo replay version");
+    const auto version = integer<unsigned>(in);
+    require(version >= BaseVersion && version <= InheritedPrecisionVersion, "Unsupported demo replay version");
     GACuttingDemoRecipe recipe;
     recipe.partitionDepth = integer<unsigned>(in);
     require(recipe.partitionDepth <= GACuttingDemoController::MaximumPartitionDepth, "Invalid replay partition depth");
+    if (version >= PrecisionVersion)
+    {
+        expect(in, "PRECISION");
+        recipe.stockPrecision = readMeshPrecision(in, version);
+        recipe.motion.sourcePrecision = readMeshPrecision(in, version);
+        recipe.motion.posePrecision.translationDenominator = integer<std::uint32_t>(in);
+        recipe.motion.posePrecision.quaternionDenominator = integer<std::uint32_t>(in);
+    }
     expect(in, "METADATA");
     recipe.metadata.scenario = quoted(in);
     require(!recipe.metadata.scenario.empty(), "Missing replay scenario");
@@ -306,6 +351,10 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text, std::stop_token toke
                 tag == "P" ? GASpatialMotionOperation::Placement : GASpatialMotionOperation::ConvexTranslation;
             op.pose = readPose(in);
             op.translation = {number(in), number(in), number(in)};
+            if (version >= CutFlagVersion)
+                require(integer<unsigned>(in) == 1, "Unsupported replay cut flag");
+            if (version >= EndpointFlagVersion)
+                require(integer<unsigned>(in) == 0, "Unsupported replay endpoint flag");
             validOperation(op);
             m.operations.push_back(op);
         }
