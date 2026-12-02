@@ -53,6 +53,14 @@ struct GASpatialPreviewPoseState
     ga::coordinates::PoseInputPrecision posePrecision;
 };
 
+enum class GASpatialWorkflowStep { Stock, Cutter, Toolpath, MachinedStock };
+struct GASpatialWorkflowView
+{
+    ga::render::MeshFrame frame;
+    std::optional<ga::spatial_scene::Bounds> bounds;
+    std::string error;
+};
+
 // The owner submits immutable inputs and polls for published frames. Busy sessions reject new commands.
 class GASpatialPreviewSession
 {
@@ -91,6 +99,7 @@ public:
     GASpatialMeshSnapshot captureMesh() const;
     GASpatialMeshSnapshot captureWorldMesh() const;
     ga::render::MeshFrame frame() const;
+    GASpatialWorkflowView workflowView(GASpatialWorkflowStep step) const;
     std::optional<ga::spatial_scene::Bounds> bounds() const;
     GASpatialDisplayStatistics displayStatistics() const;
     std::string error() const;

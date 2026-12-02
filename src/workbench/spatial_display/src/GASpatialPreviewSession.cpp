@@ -17,6 +17,7 @@ struct ImportJob
 {
     std::shared_ptr<const ga::render::MeshGeometry> operand;
     std::string operandError;
+    GASpatialWorkflowView toolpath;
     StockReplacement replacement = StockReplacement::None;
     ga::coordinates::FrameTransformSnapshot outputFromScene;
     std::optional<GASpatialOperandSnapshot> placement;
@@ -59,6 +60,23 @@ public:
     std::optional<GASpatialOperandDisplay> desiredOperand, publishedOperand;
     std::string desiredOperandError, publishedOperandError;
     bool operandDirty = false;
+    GASpatialWorkflowView stockView, cutterView, pathView;
+    bool workflowChanged = false;
+
+    void publishInputs(const ImportJob& job)
+    {
+        if (!displayPolicy.prepareWorkflowViews)
+            return;
+        cutterView = {};
+        if (job.operand)
+        {
+            cutterView.frame.meshes.push_back({1, job.operand, {}, GASpatialDefaultOperandColor});
+            cutterView.bounds = job.result.geometry->bounds();
+        }
+        cutterView.error = job.operandError;
+        pathView = job.toolpath;
+        workflowChanged = true;
+    }
 
     void updateOperand(const ImportJob& job, std::optional<std::size_t> sample = {})
     {
@@ -71,6 +89,8 @@ public:
             positionedOperand = job.placement;
         else
             positionedOperand.emplace(job.result.geometry);
+        if (!sample)
+            publishInputs(job);
         if (!displayPolicy.prepareOperand)
             return;
         operandDirty = true;
@@ -290,11 +310,13 @@ bool GASpatialPreviewSession::submitPlacement(std::shared_ptr<const GADataObject
             job->model = overlay->model;
             job->operand = overlay->geometry;
         }
+        if (!job->operand && !impl_->cutterView.frame.meshes.empty())
+            job->operand = impl_->cutterView.frame.meshes.front().geometry;
         job->operandError = impl_->desiredOperandError;
     }
     const auto cachedMesh = source && impl_->desiredOperand ? impl_->desiredOperand->geometry : nullptr;
     ga::session::Operation operation;
-    operation.compute = [job, backend = impl_->backend, motion = impl_->motion, display = impl_->displayPolicy.prepareOperand,
+    operation.compute = [job, backend = impl_->backend, motion = impl_->motion, display = impl_->displayPolicy.prepareOperand || impl_->displayPolicy.prepareWorkflowViews,
                          data = std::move(data), source = std::move(source), placement = std::move(placement), cachedMesh, cut]
     {
         job->result = source ? GASpatialGeometryResult{GAGeometryStatus::Success, source, {}} : backend->importGeometry(*data);
@@ -349,7 +371,8 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         job->outputFromScene = impl_->worldToStock();
     ga::session::Operation operation;
     operation.compute = [job, data = std::move(data), backend = impl_->backend, motion = std::move(motion), precision,
-                         placementBackend = impl_->motion, prepareOperand = impl_->displayPolicy.prepareOperand && !replace]
+                         placementBackend = impl_->motion, workflow = impl_->displayPolicy.prepareWorkflowViews,
+                         prepareOperand = !replace && (impl_->displayPolicy.prepareOperand || impl_->displayPolicy.prepareWorkflowViews)]
     {
         const bool explicitOperations = motion && motion->policy.mode == GASpatialPoseSequenceMode::ExplicitOperations;
         if (motion)
@@ -379,6 +402,17 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
             if (placed.status != GAGeometryStatus::Success || !placed.geometry)
                 throw std::runtime_error(placed.message.empty() ? "World-to-stock placement failed" : placed.message);
             job->placedCutter = std::move(placed.geometry);
+        }
+        if (workflow && job->sequence)
+        {
+            try
+            {
+                job->toolpath = gaProjectToolpath(*job->sequence, motion->policy.mode);
+            }
+            catch (const std::exception& e)
+            {
+                job->toolpath.error = e.what();
+            }
         }
         if (prepareOperand)
         {
@@ -519,6 +553,7 @@ bool GASpatialPreviewSession::poll()
                             }
                         }, imported->outputFromScene))
                     throw std::runtime_error("Spatial pose runner is busy");
+                impl_->publishInputs(*imported);
                 impl_->poseState.status = GASpatialPreviewPoseStatus::Running;
             }
             else if (!impl_->scene->submitDifference(imported->placedCutter ? imported->placedCutter : imported->result.geometry,
@@ -553,11 +588,15 @@ bool GASpatialPreviewSession::poll()
             if (job->replacement == StockReplacement::Load)
             {
                 impl_->initialStock = job->result.geometry;
+                if (impl_->displayPolicy.prepareWorkflowViews)
+                    impl_->stockView = {impl_->display->frame(), impl_->initialStock->bounds(), {}};
                 impl_->stockToWorld = {};
                 impl_->stockModel = {};
             }
             if (job->replacement != StockReplacement::Merge)
             {
+                impl_->cutterView = {};
+                impl_->pathView = {};
                 impl_->positionedOperand.reset();
                 impl_->lastCutOperand.reset();
                 impl_->desiredOperand.reset();
@@ -584,6 +623,7 @@ bool GASpatialPreviewSession::poll()
     if (stockChanged)
         impl_->publishedBounds = impl_->worldBounds(impl_->stockToWorld);
     const bool changed = std::exchange(impl_->stockPlacementDirty, false) || stockChanged;
+    const bool workflowChanged = std::exchange(impl_->workflowChanged, false);
     settlePoseReport();
     // A committed pose can move on a miss even when the stock revision stays the same.
     if ((changed || impl_->operandDirty) && impl_->display->revision() == impl_->scene->scene().revision())
@@ -594,9 +634,9 @@ bool GASpatialPreviewSession::poll()
         if (impl_->publishedOperand)
             impl_->publishedOperand->sceneRevision = impl_->scene->scene().revision();
         impl_->operandDirty = false;
-        return changed || operandChanged;
+        return changed || operandChanged || workflowChanged;
     }
-    return changed;
+    return changed || workflowChanged;
 }
 void GASpatialPreviewSession::settlePoseReport()
 {
@@ -642,6 +682,18 @@ ga::render::MeshFrame GASpatialPreviewSession::frame() const
     for (auto& draw : frame.meshes)
         draw.model = impl_->stockModel;
     return frame;
+}
+GASpatialWorkflowView GASpatialPreviewSession::workflowView(GASpatialWorkflowStep step) const
+{
+    impl_->check();
+    switch (step)
+    {
+    case GASpatialWorkflowStep::Stock: return impl_->stockView;
+    case GASpatialWorkflowStep::Cutter: return impl_->cutterView;
+    case GASpatialWorkflowStep::Toolpath: return impl_->pathView;
+    case GASpatialWorkflowStep::MachinedStock: return {frame(), bounds(), {}};
+    }
+    throw std::invalid_argument("Unknown workflow step");
 }
 std::optional<ga::spatial_scene::Bounds> GASpatialPreviewSession::bounds() const
 {

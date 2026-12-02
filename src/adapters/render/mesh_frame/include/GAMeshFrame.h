@@ -56,6 +56,8 @@ static_assert(sizeof(MeshShaderUniforms) == 160);
 struct MeshGeometry
 {
     std::vector<MeshVertex> triangles;
+    // A line-list snapshot uses one pair of vertices per independent segment.
+    std::vector<MeshVertex> lines;
 };
 
 struct MeshDraw
@@ -109,6 +111,9 @@ inline void validateMeshFrame(const MeshFrame& frame)
         if (!mesh.id || !ids.insert(mesh.id).second || !mesh.geometry)
             throw std::invalid_argument("Mesh frame requires unique nonzero IDs and geometry snapshots");
         const auto count = mesh.geometry->triangles.size();
+        const auto lines = mesh.geometry->lines.size();
+        if (lines && (count || lines % 2 || lines > (std::numeric_limits<int>::max)() / sizeof(MeshVertex)))
+            throw std::invalid_argument("Invalid line-list snapshot");
         if (count % kTriangleVertices || count > kMaxVertexCount)
             throw std::invalid_argument("Mesh snapshot is not a supported triangle list");
     }

@@ -4,6 +4,7 @@
 #include "GAQtRhiMeshWidget.h"
 #include <QSplitter>
 #include <QToolBar>
+#include <QToolButton>
 #include "GACgalGeometryTestMeshes.h"
 #include "IGAMeshInputRepairer.h"
 #include "GAHelicalMeshSession.h"
@@ -1094,6 +1095,67 @@ void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
           "Solid missing from the viewport framebuffer");
 }
 
+void checkWorkflowSteps(const QString& directory, bool native)
+{
+    geomart::GeometryArtistMain window;
+    if (native)
+        window.show();
+    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    auto* empty = window.findChild<QLabel*>("workflowEmptyState");
+    check(viewport && empty, "Missing workflow viewport");
+    const auto select = [&](const char* name)
+    {
+        auto* button = window.findChild<QToolButton*>(name);
+        check(button, "Missing workflow step");
+        button->click();
+        check(button->isChecked(), "Workflow selection lost");
+    };
+    select("workflowToolpath");
+    check(!empty->isHidden() && window.displayedMeshCount() == 0, "Missing path displayed stale geometry");
+    const QString stock = directory + "/stock.off", cutter = directory + "/cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(-1, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Load stock");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 0, "Stock publication replaced the selected toolpath");
+    select("workflowStock");
+    check(window.displayedMeshCount() == 1 && empty->isHidden(), "Initial stock missing");
+    check(window.importFile(cutter).status == GAFileStatus::Success, "Import cutter");
+    GAPoseCutSettings move;
+    move.rotationRadians = 0;
+    move.translationStep = .25;
+    check(window.runSelectedPoseCut(move), "Start sampled cuts");
+    select("workflowToolpath");
+    finishPreview(window);
+    const auto published = window.publishedPoseCount();
+    check(published == 5 && window.displayedMeshCount() == 1 && empty->isHidden(),
+          "Prepared toolpath missing after async publication");
+    QImage path;
+    if (native)
+    {
+        path = viewport->grabFramebuffer();
+        check(!path.isNull(), "Missing toolpath framebuffer");
+        const auto background = path.pixel(0, 0);
+        bool foundLine = false;
+        for (int y = 0; y < path.height() && !foundLine; ++y)
+            for (int x = 0; x < path.width() && !foundLine; ++x)
+                foundLine = path.pixel(x, y) != background;
+        check(foundLine, "Toolpath produced no visible pixels");
+    }
+    select("workflowCutter");
+    check(window.displayedMeshCount() == 1 && !window.spatialOperandModel(), "Cutter step showed the result overlay");
+    if (native)
+        check(viewport->grabFramebuffer() != path, "Cutter and toolpath have identical pixels");
+    select("workflowMachinedStock");
+    check(window.displayedMeshCount() && window.spatialOperandModel() && !window.spatialPreviewPending() &&
+              window.publishedPoseCount() == published, "Step selection changed cutting state");
+    check(window.previewSelectedMesh(), "Replace stock");
+    finishPreview(window);
+    select("workflowToolpath");
+    check(window.displayedMeshCount() == 0 && !empty->isHidden(), "Replacement retained the preceding plan");
+    select("workflowCutter");
+    check(window.displayedMeshCount() == 0, "Replacement retained the preceding cutter");
+}
 void checkBunnyEntry(const QString& directory, bool nativeWindow)
 {
     geomart::GeometryArtistMain window;
@@ -1651,6 +1713,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--workflow-steps"))
+        {
+            checkWorkflowSteps(temporary.path(), application.arguments().contains("--native-preview"));
+            return 0;
+        }
         if (application.arguments().contains("--demo-report"))
         {
             checkDemoReport(temporary.path());

@@ -1,8 +1,10 @@
 #include "GASpatialMeshProjection.h"
+#include "GASpatialPreviewSession.h"
 
 #include "GADataStore.h"
 #include "GAMeshDataObject.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -96,4 +98,59 @@ ga::render::Matrix4f gaSpatialOperandModel(const ga::coordinates::FrameTransform
         result.elements[i] = static_cast<float>(values[i]);
     }
     return result;
+}
+
+GASpatialWorkflowView gaProjectToolpath(const GASpatialPoseSequence& sequence, GASpatialPoseSequenceMode mode)
+{
+    using namespace ga::coordinates;
+    auto lines = std::make_shared<ga::render::MeshGeometry>();
+    GASpatialWorkflowView view;
+    const auto vertex = [&](Vector3 point)
+    {
+        const std::array<double, 3> coordinates{point.x, point.y, point.z};
+        if (!view.bounds)
+            view.bounds = ga::spatial_scene::Bounds{coordinates, coordinates};
+        ga::render::MeshVertex result{{}, {0, 0, 1}};
+        for (std::size_t i = 0; i < coordinates.size(); ++i)
+        {
+            const double x = coordinates[i];
+            if (!std::isfinite(x) || std::abs(x) > std::numeric_limits<float>::max())
+                throw std::invalid_argument("Toolpath exceeds display precision");
+            result.position[i] = static_cast<float>(x);
+            view.bounds->min[i] = std::min(view.bounds->min[i], x);
+            view.bounds->max[i] = std::max(view.bounds->max[i], x);
+        }
+        return result;
+    };
+    const auto segment = [&](Vector3 a, Vector3 b)
+    {
+        lines->lines.push_back(vertex(a));
+        lines->lines.push_back(vertex(b));
+    };
+    const auto sourceBounds = sequence.request(0).source->bounds();
+    if (!sourceBounds || !sourceBounds->valid())
+        throw std::invalid_argument("Cutter has no finite bounds for toolpath display");
+    const auto& bounds = *sourceBounds;
+    constexpr double AxisFraction = 0.12;
+    const double axisLength = AxisFraction * std::hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1],
+                                                         bounds.max[2] - bounds.min[2]);
+    Vector3 previous{};
+    for (std::size_t i = 0; i < sequence.size(); ++i)
+    {
+        auto request = sequence.request(i);
+        const auto start = request.localToScene.approximatePose();
+        if (mode == GASpatialPoseSequenceMode::SampledMotion && i)
+            segment(previous, start.translation);
+        if (request.operation == GASpatialMotionOperation::ConvexTranslation)
+        {
+            request.localToScene.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
+            segment(start.translation, request.localToScene.approximatePose().translation);
+        }
+        // Local axes mark placements and turns even when adjacent centers coincide.
+        segment(start.translation, transformPoint(start, {axisLength * 0.5, 0, 0}));
+        segment(start.translation, transformPoint(start, {0, 0, axisLength}));
+        previous = start.translation;
+    }
+    view.frame.meshes.push_back({1, std::move(lines), {}, GASpatialDefaultOperandColor});
+    return view;
 }

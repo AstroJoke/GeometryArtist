@@ -31,6 +31,7 @@
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
 #include "GASpatialPoseReportWriter.h"
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -160,7 +161,11 @@ public:
 
     QAction* showOperand = nullptr;
     QAction* restoreStock = nullptr;
-    GAOrbitCamera camera;
+    GASpatialWorkflowStep step = GASpatialWorkflowStep::MachinedStock;
+    GAOrbitCamera camera, inputCamera;
+    GAOrbitCamera& activeCamera() { return step == GASpatialWorkflowStep::MachinedStock ? camera : inputCamera; }
+    std::weak_ptr<const ga::render::MeshGeometry> framedInput;
+    QLabel* emptyStep = nullptr;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
     QAction* panTool = nullptr;
@@ -232,6 +237,30 @@ void geomart::GeometryArtistMain::treatGUI()
     auto* sidebar = new QWidget(workspace);
     auto* panel = new QVBoxLayout(sidebar);
     panel->addWidget(new QLabel(tr("Workflow"), sidebar));
+    auto* steps = new QButtonGroup(sidebar);
+    const auto addStep = [&](GASpatialWorkflowStep step, const QString& label, const char* name)
+    {
+        auto* button = new QToolButton(sidebar);
+        button->setObjectName(name);
+        button->setText(label);
+        button->setCheckable(true);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        steps->addButton(button);
+        button->setChecked(step == impl_->step);
+        panel->addWidget(button);
+        connect(button, &QToolButton::clicked, this, [this, step]
+        {
+            if (impl_->step == step)
+                return;
+            impl_->step = step;
+            impl_->framedInput.reset();
+            refreshSpatialFrame();
+        });
+    };
+    addStep(GASpatialWorkflowStep::Stock, tr("Stock"), "workflowStock");
+    addStep(GASpatialWorkflowStep::Cutter, tr("Cutter"), "workflowCutter");
+    addStep(GASpatialWorkflowStep::Toolpath, tr("Toolpath"), "workflowToolpath");
+    addStep(GASpatialWorkflowStep::MachinedStock, tr("Machined Stock"), "workflowMachinedStock");
     panel->addWidget(new QLabel(tr("Input Meshes"), sidebar));
     panel->addWidget(impl_->importedMeshes, 1);
     auto* previewStock = new QToolButton(sidebar);
@@ -246,6 +275,11 @@ void geomart::GeometryArtistMain::treatGUI()
     ui_->verticalLayout->addWidget(workspace);
     impl_->viewport->setObjectName("spatialPreviewViewport");
     impl_->viewport->setMinimumHeight(ViewportMinimumHeight);
+    impl_->emptyStep = new QLabel(impl_->viewport);
+    impl_->emptyStep->setObjectName("workflowEmptyState");
+    impl_->emptyStep->setAttribute(Qt::WA_TransparentForMouseEvents);
+    impl_->emptyStep->move(12, 10);
+    impl_->emptyStep->hide();
     impl_->viewport->setFocusPolicy(Qt::StrongFocus);
     impl_->viewport->installEventFilter(this);
     impl_->viewport->setToolTip(tr("Drag with the selected camera tool. Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
@@ -271,7 +305,7 @@ void geomart::GeometryArtistMain::treatGUI()
     auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
     auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
-        geometry, GASpatialSessionPolicy{}, wakeup, motion, GASpatialPreviewDisplayPolicy{.prepareOperand = true});
+        geometry, GASpatialSessionPolicy{}, wakeup, motion, GASpatialPreviewDisplayPolicy{.prepareOperand = true, .prepareWorkflowViews = true});
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
     impl_->repair = std::make_unique<GAMeshRepairSession>(std::make_shared<GACgalMeshInputRepairer>(), wakeup);
@@ -285,6 +319,7 @@ void geomart::GeometryArtistMain::treatGUI()
     impl_->poseProgress->setObjectName("poseCutProgress");
     impl_->poseProgress->hide();
     statusBar()->addPermanentWidget(impl_->poseProgress);
+    refreshSpatialFrame();
 #endif
 }
 
@@ -1698,7 +1733,18 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 {
     if (!impl_ || !impl_->preview || !impl_->viewport)
         return;
-    auto frame = impl_->preview->frame();
+    auto view = impl_->preview->workflowView(impl_->step);
+    auto& frame = view.frame;
+    const bool resultView = impl_->step == GASpatialWorkflowStep::MachinedStock;
+    if (!resultView && view.bounds && !frame.meshes.empty())
+    {
+        const auto& geometry = frame.meshes.front().geometry;
+        if (geometry != impl_->framedInput.lock())
+        {
+            (void)impl_->inputCamera.setBounds(view.bounds->min, view.bounds->max, true);
+            impl_->framedInput = geometry;
+        }
+    }
     if (const auto matrix = spatialCameraMatrix())
     {
         // Validate the display narrowing; exact geometry never sees this matrix.
@@ -1723,15 +1769,29 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
         draw.showNormals = ui_->actionShowNormals->isChecked();
         draw.normalColors = ui_->actionShowNormalMap->isChecked();
     }
-    if (impl_->showOperand && impl_->showOperand->isChecked())
+    if (resultView && impl_->showOperand && impl_->showOperand->isChecked())
         if (const auto operand = impl_->preview->operandDisplay())
             gaAppendSpatialOperand(frame, *operand);
+    if (frame.meshes.empty())
+    {
+        QString message;
+        switch (impl_->step)
+        {
+        case GASpatialWorkflowStep::Stock: message = tr("No initial stock loaded."); break;
+        case GASpatialWorkflowStep::Cutter: message = tr("No cutter available."); break;
+        case GASpatialWorkflowStep::Toolpath: message = tr("No toolpath available."); break;
+        case GASpatialWorkflowStep::MachinedStock: message = tr("No stock to display."); break;
+        }
+        impl_->emptyStep->setText(view.error.empty() ? message : QString::fromStdString(view.error));
+        impl_->emptyStep->adjustSize();
+    }
+    impl_->emptyStep->setVisible(frame.meshes.empty());
     impl_->viewport->setFrame(std::move(frame));
 }
 
 std::optional<std::array<float, 16>> geomart::GeometryArtistMain::spatialOperandModel() const
 {
-    if (impl_->showOperand && impl_->showOperand->isChecked())
+    if (impl_->step == GASpatialWorkflowStep::MachinedStock && impl_->showOperand && impl_->showOperand->isChecked())
         if (const auto operand = impl_->preview->operandDisplay())
             return operand->model.elements;
     return std::nullopt;
@@ -1745,7 +1805,7 @@ bool geomart::GeometryArtistMain::spatialPreviewPending() const
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
 {
-    return impl_->preview->frame().meshes.size();
+    return impl_->preview->workflowView(impl_->step).frame.meshes.size();
 }
 QString geomart::GeometryArtistMain::spatialPreviewError() const
 {
@@ -1755,7 +1815,7 @@ QString geomart::GeometryArtistMain::spatialPreviewError() const
 
 bool geomart::GeometryArtistMain::applySpatialViewCommand(const GAViewCommand& command)
 {
-    if (impl_->camera.execute(command) != GAViewStatus::Success)
+    if (impl_->activeCamera().execute(command) != GAViewStatus::Success)
         return false;
     refreshSpatialFrame(); // Display-only; no domain poll/request/export.
     return true;
@@ -1764,7 +1824,7 @@ std::optional<std::array<double, 16>> geomart::GeometryArtistMain::spatialCamera
 {
     if (!impl_->viewport)
         return {};
-    return impl_->camera.viewProjection({static_cast<std::uint32_t>(std::max(1, impl_->viewport->width())),
+    return impl_->activeCamera().viewProjection({static_cast<std::uint32_t>(std::max(1, impl_->viewport->width())),
                                          static_cast<std::uint32_t>(std::max(1, impl_->viewport->height())),
                                          static_cast<float>(impl_->viewport->devicePixelRatioF())});
 }
