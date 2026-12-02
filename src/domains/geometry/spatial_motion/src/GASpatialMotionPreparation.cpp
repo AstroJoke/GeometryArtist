@@ -11,6 +11,8 @@ GASpatialMotionPreparation::GASpatialMotionPreparation(std::shared_ptr<const IGA
 {
     if (!backend_ || !request_.source)
         throw std::invalid_argument("Missing motion backend or geometry");
+    if (!request_.outputFromScene.steps.empty() && !backend_->supportsOutputFrame())
+        throw std::invalid_argument("Motion backend does not support an output coordinate frame");
     const auto& t = request_.translation;
     if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z))
         throw std::invalid_argument("Motion displacement must be finite");

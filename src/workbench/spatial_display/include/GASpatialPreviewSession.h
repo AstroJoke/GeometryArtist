@@ -60,6 +60,8 @@ public:
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
     bool load(std::shared_ptr<const GADataObject> data);
+    bool setStockPlacement(ga::coordinates::FrameTransformSnapshot placement);
+    ga::coordinates::FrameTransformSnapshot stockPlacement() const;
     bool subtract(std::shared_ptr<const GADataObject> data);
     // Absolute scene placement of the original operand, prepared on the worker.
     bool placeOperand(std::shared_ptr<const GADataObject> data, ga::coordinates::FrameTransformSnapshot placement);
@@ -78,6 +80,7 @@ public:
     std::optional<GASpatialOperandDisplay> operandDisplay() const;
     std::string operandDisplayError() const;
     GASpatialMeshSnapshot captureMesh() const;
+    GASpatialMeshSnapshot captureWorldMesh() const;
     ga::render::MeshFrame frame() const;
     std::optional<ga::spatial_scene::Bounds> bounds() const;
     GASpatialDisplayStatistics displayStatistics() const;

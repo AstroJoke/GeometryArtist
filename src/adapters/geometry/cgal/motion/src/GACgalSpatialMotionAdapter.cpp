@@ -49,6 +49,7 @@ GACgalSpatialMotionAdapter::enclose(const GASpatialMotionRequest& request) const
     if (!std::dynamic_pointer_cast<const Snapshot>(request.source))
         throw std::invalid_argument("Foreign motion snapshot");
     const auto transform = ga::cgal_coordinates::exactSnapshot(request.localToScene);
+    const auto output = ga::cgal_coordinates::exactSnapshot(request.outputFromScene);
     const auto local = request.source->bounds();
     if (!local)
         return std::nullopt;
@@ -63,8 +64,8 @@ GACgalSpatialMotionAdapter::enclose(const GASpatialMotionRequest& request) const
         for (int axis = 0; axis < ga::spatial_scene::topology::kAxisCount; ++axis)
             xyz[axis] = corner & ga::spatial_scene::topology::highSideMask(axis) ? local->max[axis] : local->min[axis];
         const auto point = transform.transform(Kernel::Point_3(xyz[0], xyz[1], xyz[2]));
-        include(result, point);
-        include(result, point + translation);
+        include(result, output.transform(point));
+        include(result, output.transform(point + translation));
     }
     if (!result.valid())
         throw std::invalid_argument("Motion has no finite enclosure");
@@ -84,7 +85,9 @@ GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotio
             return failure(copy);
         HandleGuard input(*resource, copy.output);
         GACgalCoordinateAdapter placement(*resource);
-        const auto begin = placement.createPlaced(copy.output, request.localToScene);
+        auto beginPath = request.localToScene;
+        beginPath.steps.insert(beginPath.steps.end(), request.outputFromScene.steps.begin(), request.outputFromScene.steps.end());
+        const auto begin = placement.createPlaced(copy.output, beginPath);
         if (begin.status != GAGeometryStatus::Success)
             return failure(begin);
         const auto& t = request.translation;
@@ -105,6 +108,7 @@ GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotio
 
         auto endPath = request.localToScene;
         endPath.steps.push_back({{t, {}}, false, {}});
+        endPath.steps.insert(endPath.steps.end(), request.outputFromScene.steps.begin(), request.outputFromScene.steps.end());
         const auto end = placement.createPlaced(copy.output, endPath);
         if (end.status != GAGeometryStatus::Success)
             return failure(end);

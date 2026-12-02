@@ -503,6 +503,64 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     check(!window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly) && file.readAll() == bytes,
           "Collapsed OFF coordinates replaced the previous export");
 }
+void checkStockPlacement(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Stock pose plugin");
+    const auto stock = root + "/stock-frame.off", cutter = root + "/world-cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(10, 11));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Stock pose load");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Stock pose partition");
+    finishPreview(window);
+    auto* action = window.findChild<QAction*>("actionSetStockPlacement");
+    check(action, "Stock pose menu missing");
+    bool seen = false;
+    QTimer::singleShot(0,
+                       [&]
+                       {
+                           auto* dialog = window.findChild<QDialog*>("spatialPlacementDialog");
+                           if (!dialog)
+                               return;
+                           seen = true;
+                           for (const auto* name : {"poseTranslationX", "poseTranslationY", "poseTranslationZ"})
+                               dialog->findChild<QDoubleSpinBox*>(name)->setValue(10);
+                           dialog->accept();
+                       });
+    action->trigger();
+    finishPreview(window);
+    check(seen && window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 8,
+          "Stock pose dialog changed parts");
+    check(window.importFile(cutter).status == GAFileStatus::Success && window.subtractSelectedMesh(),
+          "World static GUI cut");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7,
+          "GUI cut ignored stock placement");
+    const auto output = root + QString::fromUtf8("/\u4e16\u754c stock.off");
+    check(window.exportSpatialMesh(output), "World partition export");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty(), "World partition export failed");
+    QFile file(output);
+    check(file.open(QIODevice::ReadOnly), "World stock file missing");
+    std::istringstream input(file.readAll().toStdString());
+    file.close();
+    std::string magic;
+    std::size_t vertices, faces, edges;
+    input >> magic >> vertices >> faces >> edges;
+    check(magic == "OFF" && vertices > 0, "World OFF malformed");
+    double lo = 100, hi = -100;
+    for (std::size_t i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        input >> x >> y >> z;
+        check(bool(input) && y >= 10 && y <= 12 && z >= 10 && z <= 12, "World OFF exported local coordinates");
+        lo = std::min(lo, x);
+        hi = std::max(hi, x);
+    }
+    check(lo == 10 && hi == 12 && window.displayedMeshCount() == 7, "World export transformed twice or changed parts");
+    check(window.artifactCount() == 2, "Stock export altered artifacts");
+}
 void checkMeshExport(const QString& plugin, const QString& root)
 {
     geomart::GeometryArtistMain window;
@@ -1307,6 +1365,7 @@ int main(int argc, char* argv[])
             checkNonCuttingPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkPositionedExport(QString::fromUtf8(argv[1]), temporary.path());
+            checkStockPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
 #endif
             // Repeat construction/import/destruction to exercise plugin ownership order.

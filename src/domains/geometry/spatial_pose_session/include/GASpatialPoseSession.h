@@ -57,7 +57,8 @@ public:
     void requestPrepartition(unsigned depth = 1);
     void setSubdivisionCompletion(GASpatialSubdivisionCompletion complete);
     bool start(std::shared_ptr<const GASpatialPoseSequence> sequence, GASpatialPoseCompletion complete,
-               GASpatialPoseProgressCallback progress = {});
+               GASpatialPoseProgressCallback progress = {},
+               ga::coordinates::FrameTransformSnapshot outputFromScene = {});
     bool poll();
     void wait();
     void cancel();

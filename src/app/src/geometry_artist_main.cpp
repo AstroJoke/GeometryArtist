@@ -277,6 +277,17 @@ void geomart::GeometryArtistMain::treatAction()
             {
                 refreshSpatialFrame();
             });
+    auto* stockPlacement = new QAction(tr("Set stock placement..."), this);
+    stockPlacement->setObjectName("actionSetStockPlacement");
+    ui_->menuEdit->addAction(stockPlacement);
+    connect(stockPlacement, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                    return;
+                if (const auto settings = gaRequestSpatialPlacement(this, true))
+                    (void)setStockPlacement(*settings);
+            });
     const auto addPlacement = [this](const QString& title, const char* name, bool reuse)
     {
         auto* action = new QAction(title, this);
@@ -1073,7 +1084,7 @@ bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
         return false;
     try
     {
-        if (!impl_->meshExport->start(impl_->preview->captureMesh(), path))
+        if (!impl_->meshExport->start(impl_->preview->captureWorldMesh(), path))
         {
             statusBar()->showMessage(impl_->meshExport->error());
             return false;
@@ -1213,18 +1224,52 @@ bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partiti
     return true;
 }
 
+namespace
+{
+ga::coordinates::FrameTransformSnapshot placementPath(const GASpatialPlacementSettings& settings)
+{
+    ga::coordinates::RigidPose pose;
+    pose.translation = {settings.translation[0], settings.translation[1], settings.translation[2]};
+    pose.rotation = ga::coordinates::axisAngle({settings.axis[0], settings.axis[1], settings.axis[2]},
+                                               settings.rotationRadians);
+    ga::coordinates::FrameTransformSnapshot path;
+    path.steps.push_back({pose, false});
+    return path;
+}
+} // namespace
+
+bool geomart::GeometryArtistMain::setStockPlacement(const GASpatialPlacementSettings& settings)
+{
+    if (spatialPreviewPending())
+        return false;
+    try
+    {
+        if (!impl_->preview->setStockPlacement(placementPath(settings)))
+        {
+            const auto error = impl_->preview->error();
+            statusBar()->showMessage(error.empty() ? tr("Load a stock preview before setting its pose.")
+                                                   : QString::fromStdString(error));
+            return false;
+        }
+        impl_->fitNextPublication = false;
+        impl_->poseProgress->hide();
+        pumpSpatialPreview();
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
 bool geomart::GeometryArtistMain::placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned)
 {
     if (spatialPreviewPending())
         return false;
     try
     {
-        ga::coordinates::RigidPose pose;
-        pose.translation = {settings.translation[0], settings.translation[1], settings.translation[2]};
-        pose.rotation = ga::coordinates::axisAngle({settings.axis[0], settings.axis[1], settings.axis[2]},
-                                                   settings.rotationRadians);
-        ga::coordinates::FrameTransformSnapshot path;
-        path.steps.push_back({pose, false});
+        auto path = placementPath(settings);
         bool accepted = false;
         if (reusePositioned)
             accepted = impl_->preview->repositionOperand(std::move(path));

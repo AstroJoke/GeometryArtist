@@ -1,7 +1,7 @@
 #pragma once
 
 #include "GAMeshDataObject.h"
-#include "IGASpatialGeometryBackend.h"
+#include "IGASpatialMotionBackend.h"
 
 #include <vector>
 
@@ -19,6 +19,8 @@ class GASpatialMeshSnapshot
 public:
     static GASpatialMeshSnapshot capture(const GASpatialBooleanSession& scene);
     static GASpatialMeshSnapshot fromGeometry(GASpatialGeometry geometry);
+    GASpatialMeshSnapshot withPlacement(std::shared_ptr<const IGASpatialMotionBackend> backend,
+                                        ga::coordinates::FrameTransformSnapshot placement) const;
     [[nodiscard]] std::unique_ptr<GAMeshDataObject> build(GASpatialMeshSnapshotPolicy policy = {}) const;
     [[nodiscard]] std::uint64_t revision() const noexcept
     {
@@ -30,6 +32,9 @@ public:
     }
 
 private:
+    GASpatialGeometryResult place(GASpatialGeometry geometry) const;
+    std::shared_ptr<const IGASpatialMotionBackend> placementBackend_;
+    ga::coordinates::FrameTransformSnapshot placement_;
     std::uint64_t revision_ = 0;
     std::vector<GASpatialGeometry> bodies_;
 };

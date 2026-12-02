@@ -41,7 +41,10 @@ std::unique_ptr<GAMeshDataObject> GASpatialMeshSnapshot::build(GASpatialMeshSnap
     for (const auto& body : bodies_)
     {
         GADataStore store;
-        const auto handle = body->exportGeometry("Spatial result part", store);
+        auto placed = place(body);
+        if (placed.status != GAGeometryStatus::Success || !placed.geometry)
+            throw std::runtime_error(placed.message.empty() ? "Snapshot placement failed" : placed.message);
+        const auto handle = placed.geometry->exportGeometry("Spatial result part", store);
         const auto mesh = std::dynamic_pointer_cast<const GAMeshDataObject>(store.access(handle));
         if (!mesh)
             throw std::runtime_error("Spatial result requires a triangle mesh");
@@ -75,4 +78,24 @@ std::unique_ptr<GAMeshDataObject> GASpatialMeshSnapshot::build(GASpatialMeshSnap
     if (!result->setData({points.data(), points.size() / Coordinates, indices.data(), indices.size()}))
         throw std::runtime_error("Cannot construct spatial mesh snapshot");
     return result;
+}
+
+GASpatialMeshSnapshot GASpatialMeshSnapshot::withPlacement(std::shared_ptr<const IGASpatialMotionBackend> backend,
+                                                           ga::coordinates::FrameTransformSnapshot placement) const
+{
+    if (!placement.steps.empty() && !backend)
+        throw std::invalid_argument("Snapshot placement requires a motion backend");
+    auto result = *this;
+    result.placementBackend_ = std::move(backend);
+    result.placement_ = std::move(placement);
+    return result;
+}
+GASpatialGeometryResult GASpatialMeshSnapshot::place(GASpatialGeometry geometry) const
+{
+    if (placement_.steps.empty())
+        return {GAGeometryStatus::Success, std::move(geometry), {}};
+    GASpatialMotionRequest request;
+    request.source = std::move(geometry);
+    request.localToScene = placement_;
+    return placementBackend_->prepare(request);
 }
