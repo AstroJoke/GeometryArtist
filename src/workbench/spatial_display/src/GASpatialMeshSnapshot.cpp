@@ -86,6 +86,27 @@ GASpatialGeometryResult GASpatialMeshSnapshot::unite(const IGASpatialGeometryBac
     return result.status == GAGeometryStatus::Success && result.geometry ? place(std::move(result.geometry)) : result;
 }
 
+std::unique_ptr<GAMeshDataObject> gaBuildSpatialSolidExport(GASpatialGeometry geometry,
+                                                           const IGASpatialGeometryBackend& validator,
+                                                           GASpatialMeshSnapshotPolicy policy)
+{
+    auto mesh = GASpatialMeshSnapshot::fromGeometry(std::move(geometry)).build(policy);
+    // Conversion to OFF coordinates can collapse an otherwise valid exact solid.
+    auto checked = validator.importGeometry(*mesh);
+    if (checked.status != GAGeometryStatus::Success || !checked.geometry || !checked.geometry->bounds())
+        throw std::runtime_error("Invalid solid at export precision. " + checked.message);
+    return mesh;
+}
+
+std::unique_ptr<GAMeshDataObject> GASpatialMeshSnapshot::buildUnion(const IGASpatialGeometryBackend& backend,
+                                                                   GASpatialMeshSnapshotPolicy policy) const
+{
+    auto result = unite(backend);
+    if (result.status != GAGeometryStatus::Success || !result.geometry)
+        throw std::runtime_error(result.message.empty() ? "Stock union failed" : result.message);
+    return gaBuildSpatialSolidExport(std::move(result.geometry), backend, policy);
+}
+
 GASpatialMeshSnapshot GASpatialMeshSnapshot::withPlacement(std::shared_ptr<const IGASpatialMotionBackend> backend,
                                                            ga::coordinates::FrameTransformSnapshot placement) const
 {

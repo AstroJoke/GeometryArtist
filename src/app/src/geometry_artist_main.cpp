@@ -348,21 +348,25 @@ void geomart::GeometryArtistMain::treatAction()
                 if (const auto request = gaRequestHelicalMesh(this))
                     (void)generateHelicalMesh(*request);
             });
-    auto* exportMesh = new QAction(tr("Export current result mesh..."), this);
-    exportMesh->setObjectName("actionExportSpatialMesh");
-    ui_->menuFile->addAction(exportMesh);
-    connect(exportMesh, &QAction::triggered, this,
-            [this]
-            {
-                if (spatialPreviewPending())
-                    return;
-                QFileDialog dialog(this, tr("Export result (partition boundaries retained)"));
-                dialog.setAcceptMode(QFileDialog::AcceptSave);
-                dialog.setNameFilter(tr("OFF mesh (*.off)"));
-                dialog.setDefaultSuffix("off");
-                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-                    (void)exportSpatialMesh(dialog.selectedFiles().front());
-            });
+    const auto addStockExport = [this](const QString& title, const char* name, bool unite)
+    {
+        auto* action = new QAction(title, this);
+        action->setObjectName(name);
+        ui_->menuFile->addAction(action);
+        connect(action, &QAction::triggered, this, [this, title, unite]
+        {
+            if (!impl_->ready || spatialPreviewPending())
+                return;
+            QFileDialog dialog(this, title);
+            dialog.setAcceptMode(QFileDialog::AcceptSave);
+            dialog.setNameFilter(tr("OFF mesh (*.off)"));
+            dialog.setDefaultSuffix("off");
+            if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                (void)exportSpatialMesh(dialog.selectedFiles().front(), unite);
+        });
+    };
+    addStockExport(tr("Export partition meshes (internal faces retained)..."), "actionExportSpatialMesh", false);
+    addStockExport(tr("Export unified result mesh..."), "actionExportSpatialUnion", true);
     const auto addOperandExport = [this](const QString& title, const char* name, bool positioned)
     {
         auto* action = new QAction(title, this);
@@ -1104,13 +1108,13 @@ QString geomart::GeometryArtistMain::helicalMeshError() const
     return QString::fromStdString(impl_->helical->error());
 }
 
-bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
+bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path, bool unite)
 {
     if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
         return false;
     try
     {
-        if (!impl_->meshExport->start(impl_->preview->captureWorldMesh(), path))
+        if (!impl_->meshExport->start(impl_->preview->captureWorldMesh(), path, unite))
         {
             statusBar()->showMessage(impl_->meshExport->error());
             return false;

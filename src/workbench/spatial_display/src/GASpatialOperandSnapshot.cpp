@@ -29,10 +29,5 @@ std::unique_ptr<GAMeshDataObject> GASpatialOperandSnapshot::buildExportMesh(cons
     auto placed = prepare(motion);
     if (placed.status != GAGeometryStatus::Success || !placed.geometry)
         throw std::runtime_error(placed.message.empty() ? "Operand placement failed" : placed.message);
-    auto mesh = GASpatialMeshSnapshot::fromGeometry(std::move(placed.geometry)).build(policy);
-    // Conversion to OFF coordinates can collapse an otherwise valid exact solid.
-    auto checked = validator.importGeometry(*mesh);
-    if (checked.status != GAGeometryStatus::Success || !checked.geometry || !checked.geometry->bounds())
-        throw std::runtime_error("Operand is not a valid solid at export precision. " + checked.message);
-    return mesh;
+    return gaBuildSpatialSolidExport(std::move(placed.geometry), validator, policy);
 }

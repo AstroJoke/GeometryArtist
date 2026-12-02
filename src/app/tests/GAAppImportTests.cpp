@@ -380,11 +380,11 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
           "Plugin-free generated mesh unavailable");
     finishPreview(independent);
 }
-void saveOperandFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output)
+void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output)
 {
     auto* action = window.findChild<QAction*>(actionName);
     auto* menu = window.findChild<QMenu*>("menuFile");
-    check(action && menu && menu->actions().contains(action), "File menu operand export entry missing");
+    check(action && menu && menu->actions().contains(action), "File menu OFF export entry missing");
     bool selected = false;
     QTimer::singleShot(0, &window, [&]
     {
@@ -404,7 +404,7 @@ void saveOperandFromMenu(geomart::GeometryArtistMain& window, const char* action
     });
     action->trigger();
     check(selected && window.spatialPreviewPending() && !window.subtractPositionedOperand(),
-          "Operand file dialog or background export failed");
+          "OFF file dialog or background export failed");
 }
 void checkPositionedExport(const QString& plugin, const QString& root)
 {
@@ -438,7 +438,7 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     finishPreview(window);
     const auto camera = window.spatialCameraMatrix();
     const auto bodies = window.displayedMeshCount();
-    saveOperandFromMenu(window, "actionExportPositionedOperand", output);
+    saveOffFromMenu(window, "actionExportPositionedOperand", output);
     finishPreview(window);
     check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
               window.displayedMeshCount() == bodies && window.artifactCount() == 2 && window.dataObjectCount() == 2,
@@ -474,7 +474,7 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     // The selected stock becomes a different positioned operand, while the cut still refers to the unit tool.
     check(window.placeSelectedOperand(pose), "Select a different source for free placement");
     finishPreview(window);
-    saveOperandFromMenu(window, "actionExportSpatialOperand", publishedPath);
+    saveOffFromMenu(window, "actionExportSpatialOperand", publishedPath);
     finishPreview(window);
     check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
               window.displayedMeshCount() == bodies && window.dataObjectCount() == 2 && window.artifactCount() == 2,
@@ -597,6 +597,41 @@ void checkStockPlacement(const QString& plugin, const QString& root)
     check(window.artifactCount() == 2, "Stock export altered artifacts");
     const auto camera = window.spatialCameraMatrix();
     const auto tool = window.spatialOperandModel();
+    GASpatialPlacementSettings pose;
+    pose.translation = {10, 10, 10};
+    pose.rotationRadians = std::acos(-1.0) / 2;
+    check(window.setStockPlacement(pose), "Rotate cut stock");
+    const auto unionPath = root + "/world-union.off";
+    saveOffFromMenu(window, "actionExportSpatialUnion", unionPath);
+    check(!window.mergeSpatialPartitions(), "Merge accepted during union export");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && window.displayedMeshCount() == 7 &&
+              window.dataObjectCount() == 2 && window.artifactCount() == 2 && window.canRestoreInitialStock(),
+          "Union export failed or changed the scene");
+    QFile united(unionPath);
+    check(united.open(QIODevice::ReadOnly), "Missing union OFF");
+    std::istringstream solid(united.readAll().toStdString());
+    check((solid >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices && faces, "Invalid union OFF");
+    bool innerCorner = false;
+    constexpr double tolerance = 1e-8;
+    for (std::size_t i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check((solid >> x >> y >> z) && x >= 8 - tolerance && x <= 10 + tolerance && y >= 10 - tolerance &&
+                  y <= 12 + tolerance && z >= 10 - tolerance && z <= 12 + tolerance,
+              "Union OFF ignored or repeated stock placement");
+        check(std::abs(x - 10) + std::abs(y - 10) + std::abs(z - 10) > tolerance, "Union restored the cut corner");
+        if (std::abs(x - 9) + std::abs(y - 11) + std::abs(z - 11) < tolerance)
+            innerCorner = true;
+    }
+    check(innerCorner, "Union lost the rotated cut");
+    geomart::GeometryArtistMain reader;
+    check(reader.initializeFileImport(plugin) && reader.importFile(unionPath).status == GAFileStatus::Success &&
+              reader.previewSelectedMesh(), "Reopen union OFF");
+    finishPreview(reader);
+    check(reader.spatialPreviewError().isEmpty() && reader.displayedMeshCount() == 1, "Exported union is not solid");
+    pose.rotationRadians = 0;
+    check(window.setStockPlacement(pose), "Restore translation for merge");
     auto* merge = window.findChild<QAction*>("actionMergeSpatialPartitions");
     check(merge && window.findChild<QMenu*>("menuEdit")->actions().contains(merge), "Missing stock merge menu");
     merge->trigger();
@@ -680,6 +715,14 @@ void checkMeshExport(const QString& plugin, const QString& root)
     geomart::GeometryArtistMain reader;
     check(reader.initializeFileImport(plugin), "Reader plugin initialization");
     check(reader.importFile(output).status == GAFileStatus::Success, "Partitioned result cannot be read");
+    GASpatialPlacementSettings farPose;
+    farPose.translation[0] = 1e20;
+    check(window.setStockPlacement(farPose) && window.exportSpatialMesh(output, true), "Submit far-placed union");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty() && exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes,
+          "Union collapsed at OFF precision replaced a previous export");
+    exported.close();
+    check(window.setStockPlacement({}), "Restore stock after rejected export");
     check(window.exportSpatialMesh(root + "/missing/result.off"), "Async write failure not accepted");
     finishPreview(window);
     check(!window.spatialMeshExportError().isEmpty(), "Write failure lost diagnostic");

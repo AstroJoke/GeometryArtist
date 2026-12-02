@@ -57,7 +57,7 @@ public:
     [[nodiscard]] QString helicalMeshError() const;
     [[nodiscard]] bool exportSpatialOperand(const QString& path, bool positioned = false);
     [[nodiscard]] bool exportPositionedOperand(const QString& path);
-    [[nodiscard]] bool exportSpatialMesh(const QString& path);
+    [[nodiscard]] bool exportSpatialMesh(const QString& path, bool unite = false);
     [[nodiscard]] QString spatialMeshExportError() const;
     [[nodiscard]] bool exportDemoReplay(const QString& path);
     [[nodiscard]] bool exportDemoReport(const QString& path);

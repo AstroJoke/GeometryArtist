@@ -12,8 +12,11 @@ struct GASpatialMeshSnapshotPolicy
     std::size_t maximumIndices = 30'000'000;
 };
 
-// The owner captures immutable bodies. A worker exports their double-precision triangles,
-// retaining each partition's vertices and internal faces.
+// Convert a placed native solid to export precision and verify the resulting mesh.
+[[nodiscard]] std::unique_ptr<GAMeshDataObject> gaBuildSpatialSolidExport(GASpatialGeometry geometry,
+    const IGASpatialGeometryBackend& validator, GASpatialMeshSnapshotPolicy policy = {});
+
+// The owner captures immutable bodies and a worker builds the requested mesh.
 class GASpatialMeshSnapshot
 {
 public:
@@ -22,6 +25,8 @@ public:
     GASpatialMeshSnapshot withPlacement(std::shared_ptr<const IGASpatialMotionBackend> backend,
                                         ga::coordinates::FrameTransformSnapshot placement) const;
     [[nodiscard]] std::unique_ptr<GAMeshDataObject> build(GASpatialMeshSnapshotPolicy policy = {}) const;
+    [[nodiscard]] std::unique_ptr<GAMeshDataObject> buildUnion(const IGASpatialGeometryBackend& backend,
+                                                               GASpatialMeshSnapshotPolicy policy = {}) const;
     [[nodiscard]] GASpatialGeometryResult unite(const IGASpatialGeometryBackend& backend) const;
     [[nodiscard]] std::uint64_t revision() const noexcept
     {

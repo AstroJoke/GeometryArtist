@@ -15,7 +15,7 @@ public:
     GAQtSpatialMeshExport(GAFileIOService& files, ga::session::Wakeup wakeup,
                           std::shared_ptr<const IGASpatialMotionBackend> motion,
                           std::shared_ptr<const IGASpatialGeometryBackend> geometry);
-    bool start(GASpatialMeshSnapshot snapshot, QString path);
+    bool start(GASpatialMeshSnapshot snapshot, QString path, bool unite);
     bool startOperand(GASpatialOperandSnapshot snapshot, QString path);
     bool poll();
     bool pending() const;

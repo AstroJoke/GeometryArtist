@@ -19,9 +19,14 @@ GAQtSpatialMeshExport::GAQtSpatialMeshExport(GAFileIOService& files, ga::session
     if (!motion_ || !geometry_)
         throw std::invalid_argument("Operand export requires placement and geometry backends");
 }
-bool GAQtSpatialMeshExport::start(GASpatialMeshSnapshot snapshot, QString path)
+bool GAQtSpatialMeshExport::start(GASpatialMeshSnapshot snapshot, QString path, bool unite)
 {
-    return startPrepared([snapshot = std::move(snapshot)] { return snapshot.build(); }, std::move(path));
+    return startPrepared(
+        [snapshot = std::move(snapshot), geometry = geometry_, unite]
+        {
+            return unite ? snapshot.buildUnion(*geometry) : snapshot.build();
+        },
+        std::move(path));
 }
 bool GAQtSpatialMeshExport::startOperand(GASpatialOperandSnapshot snapshot, QString path)
 {
