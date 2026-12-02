@@ -6,6 +6,7 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 struct GAHelicalMeshRequest;
+struct GAMeshInputRepairOptions;
 #include "GABunnyRunSettings.h"
 #include "GAPoseCutSettings.h"
 #include "GARandomDemoSettings.h"
@@ -58,6 +59,7 @@ public:
     [[nodiscard]] bool exportSpatialOperand(const QString& path, bool positioned = false);
     [[nodiscard]] bool exportPositionedOperand(const QString& path);
     [[nodiscard]] bool exportSpatialMesh(const QString& path, bool unite = false);
+    [[nodiscard]] bool exportRepairedSpatialMesh(const QString& path, const GAMeshInputRepairOptions& options);
     [[nodiscard]] QString spatialMeshExportError() const;
     [[nodiscard]] bool exportDemoReplay(const QString& path);
     [[nodiscard]] bool exportDemoReport(const QString& path);
@@ -93,6 +95,7 @@ private:
     void treatAction();
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+    bool startStockExport(const QString& path, bool unite, const GAMeshInputRepairOptions* repair);
     bool submitSelectedSpatialMesh(bool replace);
     QString reportPath(const QString& title, const QString& suggestedName);
     void pumpSpatialPreview();

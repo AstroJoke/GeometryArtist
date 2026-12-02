@@ -28,6 +28,22 @@ bool GAQtSpatialMeshExport::start(GASpatialMeshSnapshot snapshot, QString path, 
         },
         std::move(path));
 }
+bool GAQtSpatialMeshExport::startRepairedUnion(GASpatialMeshSnapshot snapshot, QString path,
+                                              std::shared_ptr<const IGAMeshInputRepairer> repairer,
+                                              GAMeshInputRepairOptions options)
+{
+    if (!repairer)
+    {
+        error_ = "Repaired export requires a mesh repair backend";
+        return false;
+    }
+    return startPrepared(
+        [snapshot = std::move(snapshot), geometry = geometry_, repairer = std::move(repairer), options]
+        {
+            return snapshot.buildUnion(*geometry, {}, repairer.get(), options);
+        },
+        std::move(path));
+}
 bool GAQtSpatialMeshExport::startOperand(GASpatialOperandSnapshot snapshot, QString path)
 {
     return startPrepared(

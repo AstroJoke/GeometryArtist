@@ -2,6 +2,7 @@
 
 #include "GAMeshDataObject.h"
 #include "IGASpatialMotionBackend.h"
+#include "IGAMeshInputRepairer.h"
 
 #include <vector>
 
@@ -14,7 +15,8 @@ struct GASpatialMeshSnapshotPolicy
 
 // Convert a placed native solid to export precision and verify the resulting mesh.
 [[nodiscard]] std::unique_ptr<GAMeshDataObject> gaBuildSpatialSolidExport(GASpatialGeometry geometry,
-    const IGASpatialGeometryBackend& validator, GASpatialMeshSnapshotPolicy policy = {});
+    const IGASpatialGeometryBackend& validator, GASpatialMeshSnapshotPolicy policy = {},
+    const IGAMeshInputRepairer* repairer = nullptr, const GAMeshInputRepairOptions& options = {});
 
 // The owner captures immutable bodies and a worker builds the requested mesh.
 class GASpatialMeshSnapshot
@@ -26,7 +28,8 @@ public:
                                         ga::coordinates::FrameTransformSnapshot placement) const;
     [[nodiscard]] std::unique_ptr<GAMeshDataObject> build(GASpatialMeshSnapshotPolicy policy = {}) const;
     [[nodiscard]] std::unique_ptr<GAMeshDataObject> buildUnion(const IGASpatialGeometryBackend& backend,
-                                                               GASpatialMeshSnapshotPolicy policy = {}) const;
+        GASpatialMeshSnapshotPolicy policy = {}, const IGAMeshInputRepairer* repairer = nullptr,
+        const GAMeshInputRepairOptions& options = {}) const;
     [[nodiscard]] GASpatialGeometryResult unite(const IGASpatialGeometryBackend& backend) const;
     [[nodiscard]] std::uint64_t revision() const noexcept
     {

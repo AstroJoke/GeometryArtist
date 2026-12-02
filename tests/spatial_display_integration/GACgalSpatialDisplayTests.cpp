@@ -1,4 +1,6 @@
 #include "GACgalGeometryTestMeshes.h"
+#include "GACgalMeshInputRepairer.h"
+#include "GASpatialSolidExportPreparation.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GASpatialBooleanSession.h"
@@ -20,6 +22,65 @@ GASpatialGeometry box(const GACgalSpatialGeometryAdapter& backend, double lo, do
     auto result = backend.importGeometry(*cube(lo, hi));
     require(result.status == GAGeometryStatus::Success, "Import failed");
     return result.geometry;
+}
+void solidExportPreparation()
+{
+    GACgalSpatialGeometryAdapter backend;
+    GACgalMeshInputRepairer repairer;
+    const auto plain = gaPrepareSpatialSolidExport(cube(), backend);
+    require(plain.mesh && !plain.repair, "Strict export silently repaired input");
+    auto source = cube();
+    const auto view = source->view();
+    std::vector<double> points(view.positions, view.positions + view.vertexCount * CoordinateCount);
+    std::vector<std::uint32_t> triangles(view.indices, view.indices + view.indexCount);
+    triangles.insert(triangles.end(), {0, 0, 1});
+    bool rejected = false;
+    try
+    {
+        (void)gaPrepareSpatialSolidExport(mesh(points, triangles), backend);
+    }
+    catch (const std::runtime_error&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Strict export accepted a degenerate triangle");
+    auto cleaned = gaPrepareSpatialSolidExport(mesh(points, triangles), backend, &repairer);
+    require(cleaned.mesh && cleaned.repair && cleaned.repair->removedDegenerateTriangles == 1,
+            "Requested export cleanup missing");
+    auto original = backend.importGeometry(*source);
+    auto repaired = backend.importGeometry(*cleaned.mesh);
+    auto difference = backend.createWorker(original.geometry)->difference(repaired.geometry);
+    require(difference.status == GAGeometryStatus::Success && !difference.geometry->bounds(),
+            "Cleanup changed the fixture solid");
+    difference = backend.createWorker(repaired.geometry)->difference(original.geometry);
+    require(difference.status == GAGeometryStatus::Success && !difference.geometry->bounds(),
+            "Cleanup lost fixture volume");
+    GASpatialMotionRequest placed;
+    placed.source = original.geometry;
+    constexpr double UnrepresentableOffset = 1e20;
+    placed.localToScene.steps = {{{{UnrepresentableOffset, 0, 0}, {}}, false}};
+    auto moved = GACgalSpatialMotionAdapter().prepare(placed);
+    require(moved.status == GAGeometryStatus::Success, "Native placement failed");
+    for (bool repair : {false, true})
+    {
+        rejected = false;
+        try
+        {
+            (void)gaPrepareSpatialSolidExport(GASpatialMeshSnapshot::fromGeometry(moved.geometry).build(), backend,
+                                              repair ? &repairer : nullptr);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        require(rejected, "Collapsed export was accepted as a valid solid");
+    }
+    placed.source = moved.geometry;
+    placed.localToScene.steps.front().inverted = true;
+    auto restored = GACgalSpatialMotionAdapter().prepare(placed);
+    difference = backend.createWorker(original.geometry)->difference(restored.geometry);
+    require(difference.status == GAGeometryStatus::Success && !difference.geometry->bounds(),
+            "Export failure damaged native source");
 }
 void drain(GASpatialBooleanSession& scene)
 {
@@ -855,6 +916,7 @@ int main()
         test();
         preview();
         resultSnapshot();
+        solidExportPreparation();
         posePreview();
         mixedPreview();
         nonCuttingPlacement();

@@ -2,6 +2,7 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include "IGAMeshInputRepairer.h"
 #include "GAHelicalMeshSession.h"
 #include <QLabel>
 #include <QPushButton>
@@ -380,13 +381,14 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
           "Plugin-free generated mesh unavailable");
     finishPreview(independent);
 }
-void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output)
+void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output,
+                     bool requestRepair = false)
 {
     auto* action = window.findChild<QAction*>(actionName);
     auto* menu = window.findChild<QMenu*>("menuFile");
     check(action && menu && menu->actions().contains(action), "File menu OFF export entry missing");
     bool selected = false;
-    QTimer::singleShot(0, &window, [&]
+    const auto chooseFile = [&]
     {
         auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
         if (!dialog)
@@ -401,7 +403,29 @@ void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName
         selected = QMetaObject::invokeMethod(dialog, "accept");
         if (dialog->isVisible())
             dialog->reject();
-    });
+    };
+    if (requestRepair)
+    {
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto* planar = dialog->findChild<QCheckBox*>("repairPlanar");
+            auto* stitch = dialog->findChild<QCheckBox*>("repairStitch");
+            if (!planar || !stitch || planar->isChecked() || stitch->isChecked())
+            {
+                dialog->reject();
+                return;
+            }
+            planar->setChecked(true);
+            stitch->setChecked(true);
+            dialog->accept();
+            QTimer::singleShot(0, &window, chooseFile);
+        });
+    }
+    else
+        QTimer::singleShot(0, &window, chooseFile);
     action->trigger();
     check(selected && window.spatialPreviewPending() && !window.subtractPositionedOperand(),
           "OFF file dialog or background export failed");
@@ -601,35 +625,38 @@ void checkStockPlacement(const QString& plugin, const QString& root)
     pose.translation = {10, 10, 10};
     pose.rotationRadians = std::acos(-1.0) / 2;
     check(window.setStockPlacement(pose), "Rotate cut stock");
-    const auto unionPath = root + "/world-union.off";
-    saveOffFromMenu(window, "actionExportSpatialUnion", unionPath);
-    check(!window.mergeSpatialPartitions(), "Merge accepted during union export");
-    finishPreview(window);
-    check(window.spatialMeshExportError().isEmpty() && window.displayedMeshCount() == 7 &&
-              window.dataObjectCount() == 2 && window.artifactCount() == 2 && window.canRestoreInitialStock(),
-          "Union export failed or changed the scene");
-    QFile united(unionPath);
-    check(united.open(QIODevice::ReadOnly), "Missing union OFF");
-    std::istringstream solid(united.readAll().toStdString());
-    check((solid >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices && faces, "Invalid union OFF");
-    bool innerCorner = false;
-    constexpr double tolerance = 1e-8;
-    for (std::size_t i = 0; i < vertices; ++i)
+    for (bool repair : {false, true})
     {
-        double x, y, z;
-        check((solid >> x >> y >> z) && x >= 8 - tolerance && x <= 10 + tolerance && y >= 10 - tolerance &&
-                  y <= 12 + tolerance && z >= 10 - tolerance && z <= 12 + tolerance,
-              "Union OFF ignored or repeated stock placement");
-        check(std::abs(x - 10) + std::abs(y - 10) + std::abs(z - 10) > tolerance, "Union restored the cut corner");
-        if (std::abs(x - 9) + std::abs(y - 11) + std::abs(z - 11) < tolerance)
-            innerCorner = true;
+        const auto unionPath = root + (repair ? "/world-repaired.off" : "/world-union.off");
+        saveOffFromMenu(window, repair ? "actionExportRepairedSpatialMesh" : "actionExportSpatialUnion", unionPath, repair);
+        check(!window.mergeSpatialPartitions(), "Merge accepted during union export");
+        finishPreview(window);
+        check(window.spatialMeshExportError().isEmpty() && window.displayedMeshCount() == 7 &&
+                  window.dataObjectCount() == 2 && window.artifactCount() == 2 && window.canRestoreInitialStock(),
+              "Union export failed or changed the scene");
+        QFile united(unionPath);
+        check(united.open(QIODevice::ReadOnly), "Missing union OFF");
+        std::istringstream solid(united.readAll().toStdString());
+        check((solid >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices && faces, "Invalid union OFF");
+        bool innerCorner = false;
+        constexpr double tolerance = 1e-8;
+        for (std::size_t i = 0; i < vertices; ++i)
+        {
+            double x, y, z;
+            check((solid >> x >> y >> z) && x >= 8 - tolerance && x <= 10 + tolerance && y >= 10 - tolerance &&
+                      y <= 12 + tolerance && z >= 10 - tolerance && z <= 12 + tolerance,
+                  "Union OFF ignored or repeated stock placement");
+            check(std::abs(x - 10) + std::abs(y - 10) + std::abs(z - 10) > tolerance, "Union restored the cut corner");
+            if (std::abs(x - 9) + std::abs(y - 11) + std::abs(z - 11) < tolerance)
+                innerCorner = true;
+        }
+        check(innerCorner, "Union lost the rotated cut");
+        geomart::GeometryArtistMain reader;
+        check(reader.initializeFileImport(plugin) && reader.importFile(unionPath).status == GAFileStatus::Success &&
+                  reader.previewSelectedMesh(), "Reopen union OFF");
+        finishPreview(reader);
+        check(reader.spatialPreviewError().isEmpty() && reader.displayedMeshCount() == 1, "Exported union is not solid");
     }
-    check(innerCorner, "Union lost the rotated cut");
-    geomart::GeometryArtistMain reader;
-    check(reader.initializeFileImport(plugin) && reader.importFile(unionPath).status == GAFileStatus::Success &&
-              reader.previewSelectedMesh(), "Reopen union OFF");
-    finishPreview(reader);
-    check(reader.spatialPreviewError().isEmpty() && reader.displayedMeshCount() == 1, "Exported union is not solid");
     pose.rotationRadians = 0;
     check(window.setStockPlacement(pose), "Restore translation for merge");
     auto* merge = window.findChild<QAction*>("actionMergeSpatialPartitions");
@@ -722,7 +749,19 @@ void checkMeshExport(const QString& plugin, const QString& root)
     check(!window.spatialMeshExportError().isEmpty() && exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes,
           "Union collapsed at OFF precision replaced a previous export");
     exported.close();
+    check(window.exportRepairedSpatialMesh(output, {}), "Submit repair after precision collapse");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty() && exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes,
+          "Failed repaired export replaced destination");
+    exported.close();
     check(window.setStockPlacement({}), "Restore stock after rejected export");
+    GAMeshInputRepairOptions limited;
+    limited.maximumVertices = 1;
+    check(window.exportRepairedSpatialMesh(output, limited), "Submit budget-limited repair");
+    finishPreview(window);
+    check(window.spatialMeshExportError().contains("budget") && window.displayedMeshCount() == 7 &&
+              exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes, "Repair ignored export options");
+    exported.close();
     check(window.exportSpatialMesh(root + "/missing/result.off"), "Async write failure not accepted");
     finishPreview(window);
     check(!window.spatialMeshExportError().isEmpty(), "Write failure lost diagnostic");

@@ -15,6 +15,8 @@
 #include "GABunnyDemoController.h"
 #include "GADemoReplayAssembly.h"
 #include "GADemoReplayWorkflow.h"
+#include "GACgalMeshInputRepairer.h"
+#include "GAQtMeshRepairDialog.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
@@ -367,6 +369,24 @@ void geomart::GeometryArtistMain::treatAction()
     };
     addStockExport(tr("Export partition meshes (internal faces retained)..."), "actionExportSpatialMesh", false);
     addStockExport(tr("Export unified result mesh..."), "actionExportSpatialUnion", true);
+    auto* exportRepaired = new QAction(tr("Export repaired unified mesh..."), this);
+    exportRepaired->setObjectName("actionExportRepairedSpatialMesh");
+    ui_->menuFile->addAction(exportRepaired);
+    connect(exportRepaired, &QAction::triggered, this,
+            [this]
+            {
+                if (!impl_->ready || spatialPreviewPending())
+                    return;
+                const auto options = gaRequestMeshRepair(this);
+                if (!options)
+                    return;
+                QFileDialog dialog(this, tr("Export repaired unified mesh"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilter(tr("OFF mesh (*.off)"));
+                dialog.setDefaultSuffix("off");
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportRepairedSpatialMesh(dialog.selectedFiles().front(), *options);
+            });
     const auto addOperandExport = [this](const QString& title, const char* name, bool positioned)
     {
         auto* action = new QAction(title, this);
@@ -1110,11 +1130,26 @@ QString geomart::GeometryArtistMain::helicalMeshError() const
 
 bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path, bool unite)
 {
+    return startStockExport(path, unite, nullptr);
+}
+
+bool geomart::GeometryArtistMain::exportRepairedSpatialMesh(const QString& path, const GAMeshInputRepairOptions& options)
+{
+    return startStockExport(path, true, &options);
+}
+
+bool geomart::GeometryArtistMain::startStockExport(const QString& path, bool unite, const GAMeshInputRepairOptions* repair)
+{
     if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
         return false;
     try
     {
-        if (!impl_->meshExport->start(impl_->preview->captureWorldMesh(), path, unite))
+        auto snapshot = impl_->preview->captureWorldMesh();
+        const bool started = repair
+            ? impl_->meshExport->startRepairedUnion(std::move(snapshot), path,
+                                                   std::make_shared<GACgalMeshInputRepairer>(), *repair)
+            : impl_->meshExport->start(std::move(snapshot), path, unite);
+        if (!started)
         {
             statusBar()->showMessage(impl_->meshExport->error());
             return false;

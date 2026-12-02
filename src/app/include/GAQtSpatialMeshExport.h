@@ -16,6 +16,8 @@ public:
                           std::shared_ptr<const IGASpatialMotionBackend> motion,
                           std::shared_ptr<const IGASpatialGeometryBackend> geometry);
     bool start(GASpatialMeshSnapshot snapshot, QString path, bool unite);
+    bool startRepairedUnion(GASpatialMeshSnapshot snapshot, QString path,
+                            std::shared_ptr<const IGAMeshInputRepairer> repairer, GAMeshInputRepairOptions options);
     bool startOperand(GASpatialOperandSnapshot snapshot, QString path);
     bool poll();
     bool pending() const;

@@ -109,7 +109,7 @@ if(TARGET gaWorkbenchRuntime AND TARGET gaFileIO)
                 target_compile_definitions(${appTarget} PRIVATE GA_APP_SPATIAL_PREVIEW)
                 add_dependencies(${appTarget} gaBunnyWindowResource)
                 target_link_libraries(${appTarget} PRIVATE gaRandomDemo gaBunnyDemo gaSphereDemo GeometryArtist::WorkbenchParametric GeometryArtist::WorkbenchSpatialDisplay
-                    GeometryArtist::CgalSpatialMotion GeometryArtist::CgalSpatialGeometry
+                    GeometryArtist::CgalSpatialMotion GeometryArtist::CgalSpatialGeometry GeometryArtist::CgalMeshRepair
                     GeometryArtist::QtRhiMeshRender GeometryArtist::VisualizationCore)
             endif()
         endif()
