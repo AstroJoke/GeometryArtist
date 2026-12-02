@@ -237,17 +237,28 @@ void geomart::GeometryArtistMain::treatGUI()
     auto* sidebar = new QWidget(workspace);
     auto* panel = new QVBoxLayout(sidebar);
     panel->addWidget(new QLabel(tr("Workflow"), sidebar));
-    auto* steps = new QButtonGroup(sidebar);
+    auto* stepList = new QWidget(sidebar);
+    auto* rows = new QVBoxLayout(stepList);
+    rows->setContentsMargins(0, 0, 0, 0);
+    constexpr int StepSpacing = 2;
+    rows->setSpacing(StepSpacing);
+    stepList->setStyleSheet(QStringLiteral(
+        "QToolButton { background: transparent; border: 0; border-left: 2px solid transparent; padding: 3px 8px; }"
+        "QToolButton:hover { background: palette(alternate-base); }"
+        "QToolButton:checked { background: #3d3129; color: #ffb17a; border-left-color: #ff9c56; }"
+        "QToolButton:focus { outline: 1px dotted palette(text); }"));
+    panel->addWidget(stepList);
+    auto* steps = new QButtonGroup(stepList);
     const auto addStep = [&](GASpatialWorkflowStep step, const QString& label, const char* name)
     {
-        auto* button = new QToolButton(sidebar);
+        auto* button = new QToolButton(stepList);
         button->setObjectName(name);
         button->setText(label);
         button->setCheckable(true);
         button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         steps->addButton(button);
         button->setChecked(step == impl_->step);
-        panel->addWidget(button);
+        rows->addWidget(button);
         connect(button, &QToolButton::clicked, this, [this, step]
         {
             if (impl_->step == step)
