@@ -76,6 +76,35 @@ int main()
 {
     try
     {
+        GACgalSpatialGeometryAdapter unions;
+        auto a = shape(unions, 0, 2), b = shape(unions, 1, 3), c = shape(unions, 4, 5);
+        const std::vector<GASpatialGeometry> inputs{a, b, c};
+        auto united = unions.unite(inputs);
+        require(united.status == GAGeometryStatus::Success && std::abs(volume(united.geometry) - 16) < VolumeTolerance,
+                "Overlapping/disconnected odd-sized union failed");
+        require(volume(a) == 8 && volume(b) == 8 && volume(c) == 1, "Union mutated inputs");
+        require(unions.unite({}).status == GAGeometryStatus::InvalidArgument, "Empty union accepted");
+        const std::vector<GASpatialGeometry> bad{a, {}};
+        require(unions.unite(bad).status == GAGeometryStatus::InvalidArgument, "Null union accepted");
+        const std::vector<GASpatialGeometry> single{a};
+        auto copy = unions.unite(single);
+        require(copy.status == GAGeometryStatus::Success && copy.geometry != a && volume(copy.geometry) == 8,
+                "Single union did not return independent geometry");
+        auto empty = unions.createWorker(a)->difference(a);
+        const std::vector<GASpatialGeometry> withEmpty{empty.geometry, a};
+        require(volume(unions.unite(withEmpty).geometry) == 8, "Empty solid union failed");
+        const std::vector<GASpatialGeometry> touching{shape(unions, 0, 1), shape(unions, 1, 2)};
+        require(unions.unite(touching).status == GAGeometryStatus::InvalidGeometry,
+                "Final non-manifold union accepted");
+        auto bridged = touching;
+        bridged.push_back(shape(unions, .5, 1.5));
+        auto connected = unions.unite(bridged);
+        require(connected.status == GAGeometryStatus::Success &&
+                    std::abs(volume(connected.geometry) - 2.75) < VolumeTolerance,
+                "Transient non-manifold union rejected before bridging");
+        auto shell = unions.createWorker(shape(unions, 1, 2))->difference(shape(unions, 0, 3));
+        const std::vector<GASpatialGeometry> cavity{shell.geometry, c};
+        require(std::abs(volume(unions.unite(cavity).geometry) - 27) < VolumeTolerance, "Union filled a cavity");
         auto serial = run(1), parallel = run(2);
         GACgalSpatialGeometryAdapter backend;
         for (std::size_t i = 0; i < serial.size(); ++i)

@@ -44,6 +44,7 @@ private:
     friend class GACgalSpatialGeometryAccess;
     friend class GACgalSpatialCandidateAccess;
     friend class GACgalSpatialSubdivisionAccess;
+    friend class GACgalSpatialUnionAccess;
     class Impl;
     std::unique_ptr<Impl> impl_;
 };

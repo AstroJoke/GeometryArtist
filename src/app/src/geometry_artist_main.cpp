@@ -293,6 +293,15 @@ void geomart::GeometryArtistMain::treatAction()
     {
         impl_->restoreStock->setEnabled(canRestoreInitialStock());
     });
+    auto* merge = new QAction(tr("Merge current partitions"), this);
+    merge->setObjectName("actionMergeSpatialPartitions");
+    merge->setToolTip(tr("Compute an exact union in the background, replacing partitions with one body on success."));
+    ui_->menuEdit->addAction(merge);
+    connect(merge, &QAction::triggered, this,
+            [this]
+            {
+                (void)mergeSpatialPartitions();
+            });
     auto* stockPlacement = new QAction(tr("Set stock placement..."), this);
     stockPlacement->setObjectName("actionSetStockPlacement");
     ui_->menuEdit->addAction(stockPlacement);
@@ -1268,6 +1277,21 @@ bool geomart::GeometryArtistMain::restoreInitialStock()
     impl_->poseProgress->hide();
     impl_->restoreStock->setEnabled(false);
     statusBar()->showMessage(tr("Restoring the initial stock at its current pose..."));
+    return true;
+}
+
+bool geomart::GeometryArtistMain::mergeSpatialPartitions()
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->preview->mergePartitions())
+    {
+        statusBar()->showMessage(tr("There are no stock partitions to merge."));
+        return false;
+    }
+    impl_->fitNextPublication = false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Merging stock partitions..."));
     return true;
 }
 

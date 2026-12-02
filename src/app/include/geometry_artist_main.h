@@ -70,6 +70,7 @@ public:
     [[nodiscard]] bool subtractPositionedOperand();
     [[nodiscard]] bool canRestoreInitialStock() const;
     [[nodiscard]] bool restoreInitialStock();
+    [[nodiscard]] bool mergeSpatialPartitions();
     [[nodiscard]] bool setStockPlacement(const GASpatialPlacementSettings& settings);
     [[nodiscard]] bool placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned = false);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);

@@ -482,6 +482,76 @@ void restoreStock()
     require(model.error().empty() && std::abs(signedVolume(*model.captureMesh().build()) - 27) < VolumeTolerance,
             "Restored an outdated source after successful replacement");
 }
+void mergePartitions()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(!model.mergePartitions(), "Empty merge accepted");
+    require(model.load(cube(0, 2)), "Merge stock");
+    drain();
+    require(model.subdivide(1), "Merge partition");
+    drain();
+    require(model.subtract(cube(-1, 1)), "Merge cut");
+    drain();
+    const auto expected = backend->createWorker(box(*backend, -1, 1))->difference(box(*backend, 0, 2));
+    require(expected.status == GAGeometryStatus::Success && expected.geometry, "Reference stock difference failed");
+    const auto operand = model.operandDisplay();
+    ga::coordinates::FrameTransformSnapshot pose;
+    pose.steps = {{{{10, 5, 1}, {0, 0, 1, 1}}, false}};
+    require(model.setStockPlacement(pose), "Set stock pose before merge");
+    model.poll();
+    const auto stockModel = model.frame().meshes.front().model;
+    const auto worldBefore = model.captureWorldMesh().unite(*backend);
+    require(worldBefore.status == GAGeometryStatus::Success, "Capture world reference");
+    require(model.mergePartitions() && !model.mergePartitions() && !model.subdivide(), "Merge exclusivity");
+    model.cancel();
+    drain();
+    require(model.frame().meshes.size() == 7, "Cancelled merge changed scene");
+    require(model.mergePartitions(), "Merge retry");
+    drain();
+    require(model.error().empty() && model.frame().meshes.size() == 1 &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 7) < VolumeTolerance,
+            "Merged cut geometry wrong");
+    require(model.operandDisplay() && model.operandDisplay()->geometry == operand->geometry &&
+                model.operandDisplay()->model == operand->model &&
+                model.operandDisplay()->sceneRevision == model.captureMesh().revision(),
+            "Merge lost operand or display revision");
+    require(model.frame().meshes.front().model == stockModel, "Merge reset stock pose");
+    const auto sameGeometry = [&](const GASpatialGeometryResult& a, const GASpatialGeometryResult& b)
+    {
+        require(a.status == GAGeometryStatus::Success && a.geometry &&
+                    b.status == GAGeometryStatus::Success && b.geometry, "Missing union geometry");
+        const auto ab = backend->createWorker(b.geometry)->difference(a.geometry);
+        const auto ba = backend->createWorker(a.geometry)->difference(b.geometry);
+        require(ab.status == GAGeometryStatus::Success && ab.geometry && !ab.geometry->bounds() &&
+                    ba.status == GAGeometryStatus::Success && ba.geometry && !ba.geometry->bounds(),
+                "Merge changed the exact stock geometry");
+    };
+    sameGeometry(expected, model.captureMesh().unite(*backend));
+    sameGeometry(worldBefore, model.captureWorldMesh().unite(*backend));
+    require(model.subdivide(1), "Repartition merged geometry");
+    drain();
+    require(model.frame().meshes.size() > 1, "Merged geometry could not be subdivided");
+    require(model.restoreInitialStock(), "Merge lost initial stock");
+    drain();
+    require(model.frame().meshes.front().model == stockModel &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance,
+            "Merge overwrote restore baseline");
+    require(model.setStockPlacement({}), "Reset stock pose");
+    require(model.subdivide(1), "Restored scene cannot repartition");
+    drain();
+    require(model.frame().meshes.size() == 8 && model.subtract(cube(-1, 3)), "Post-merge partition/cut");
+    drain();
+    require(!model.mergePartitions(), "Empty union semantics");
+}
 void stockPlacement()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -790,6 +860,7 @@ int main()
         nonCuttingPlacement();
         positionedCut();
         restoreStock();
+        mergePartitions();
         stockPlacement();
         operandPoseDisplay();
     }

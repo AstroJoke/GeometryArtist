@@ -80,6 +80,12 @@ std::unique_ptr<GAMeshDataObject> GASpatialMeshSnapshot::build(GASpatialMeshSnap
     return result;
 }
 
+GASpatialGeometryResult GASpatialMeshSnapshot::unite(const IGASpatialGeometryBackend& backend) const
+{
+    auto result = backend.unite(bodies_);
+    return result.status == GAGeometryStatus::Success && result.geometry ? place(std::move(result.geometry)) : result;
+}
+
 GASpatialMeshSnapshot GASpatialMeshSnapshot::withPlacement(std::shared_ptr<const IGASpatialMotionBackend> backend,
                                                            ga::coordinates::FrameTransformSnapshot placement) const
 {

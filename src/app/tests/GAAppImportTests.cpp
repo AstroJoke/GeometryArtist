@@ -595,6 +595,16 @@ void checkStockPlacement(const QString& plugin, const QString& root)
     }
     check(lo == 10 && hi == 12 && window.displayedMeshCount() == 7, "World export transformed twice or changed parts");
     check(window.artifactCount() == 2, "Stock export altered artifacts");
+    const auto camera = window.spatialCameraMatrix();
+    const auto tool = window.spatialOperandModel();
+    auto* merge = window.findChild<QAction*>("actionMergeSpatialPartitions");
+    check(merge && window.findChild<QMenu*>("menuEdit")->actions().contains(merge), "Missing stock merge menu");
+    merge->trigger();
+    check(window.spatialPreviewPending() && !window.restoreInitialStock(), "Merge did not reserve the preview");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1 && window.canRestoreInitialStock() &&
+              window.spatialOperandModel() == tool && window.spatialCameraMatrix() == camera,
+          "Merge changed the tool, camera or restore point");
     check(window.restoreInitialStock(), "Restore moved stock from the window");
     finishPreview(window);
     check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1 && !window.spatialOperandModel(),

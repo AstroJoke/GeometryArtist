@@ -12,7 +12,7 @@
 namespace
 {
 constexpr std::size_t ImportQueueLimit = 1;
-enum class StockReplacement { None, Load, Restore };
+enum class StockReplacement { None, Load, Restore, Merge };
 struct ImportJob
 {
     std::shared_ptr<const ga::render::MeshGeometry> operand;
@@ -102,7 +102,7 @@ public:
     std::unique_ptr<GASpatialPoseSession> scene;
     std::unique_ptr<GASpatialDisplayScheduler> display;
     GASpatialGeometry initialStock;
-    GASpatialGeometry nextInitialStock; // Set only when publishing a newly loaded stock.
+    std::shared_ptr<const ImportJob> replacementJob;
     ga::coordinates::FrameTransformSnapshot stockToWorld;
     ga::render::Matrix4f stockModel;
     bool stockPlacementDirty = false;
@@ -402,6 +402,23 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     }
     return true;
 }
+bool GASpatialPreviewSession::mergePartitions()
+{
+    impl_->check();
+    if (pending() || impl_->scene->scene().ids().empty())
+        return false;
+    auto job = std::make_shared<ImportJob>();
+    job->replacement = StockReplacement::Merge;
+    ga::session::Operation operation;
+    // Join stock-local bodies. The existing stock pose is applied to the published frame.
+    operation.compute = [job, snapshot = captureMesh(), backend = impl_->backend]
+    {
+        job->result = snapshot.unite(*backend);
+        if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
+            throw std::runtime_error(job->result.message.empty() ? "Native union failed" : job->result.message);
+    };
+    return impl_->enqueueImport(job, std::move(operation));
+}
 bool GASpatialPreviewSession::subdivide(unsigned depth)
 {
     impl_->check();
@@ -443,8 +460,7 @@ bool GASpatialPreviewSession::poll()
                 auto display = std::make_unique<GASpatialDisplayScheduler>(scene->scene(), impl_->wakeup);
                 impl_->replacementDisplay = std::move(display);
                 impl_->replacementScene = std::move(scene);
-                if (imported->replacement == StockReplacement::Load)
-                    impl_->nextInitialStock = imported->result.geometry;
+                impl_->replacementJob = imported;
                 impl_->replacementDisplay->request();
             }
             else if (imported->placement && !imported->placedCutter)
@@ -524,20 +540,23 @@ bool GASpatialPreviewSession::poll()
             // Publish the replacement only after its first frame is ready.
             impl_->display = std::move(impl_->replacementDisplay);
             impl_->scene = std::move(impl_->replacementScene);
-            // A new load establishes a local frame. Restore reuses the current frame and original source.
-            if (impl_->nextInitialStock)
+            const auto job = std::exchange(impl_->replacementJob, {});
+            if (job->replacement == StockReplacement::Load)
             {
-                impl_->initialStock = std::move(impl_->nextInitialStock);
+                impl_->initialStock = job->result.geometry;
                 impl_->stockToWorld = {};
                 impl_->stockModel = {};
             }
-            impl_->positionedOperand.reset();
-            impl_->lastCutOperand.reset();
-            impl_->desiredOperand.reset();
-            impl_->publishedOperand.reset();
-            impl_->desiredOperandError.clear();
-            impl_->publishedOperandError.clear();
-            impl_->operandDirty = false;
+            if (job->replacement != StockReplacement::Merge)
+            {
+                impl_->positionedOperand.reset();
+                impl_->lastCutOperand.reset();
+                impl_->desiredOperand.reset();
+                impl_->publishedOperand.reset();
+                impl_->desiredOperandError.clear();
+                impl_->publishedOperandError.clear();
+                impl_->operandDirty = false;
+            }
             replaced = true;
         }
         else if (!impl_->replacementDisplay->pending())
@@ -545,7 +564,7 @@ bool GASpatialPreviewSession::poll()
             impl_->error = impl_->replacementDisplay->error();
             impl_->replacementDisplay.reset();
             impl_->replacementScene.reset();
-            impl_->nextInitialStock.reset();
+            impl_->replacementJob.reset();
         }
     }
     const auto revision = impl_->scene->scene().revision();

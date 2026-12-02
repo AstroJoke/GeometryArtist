@@ -62,6 +62,7 @@ public:
     bool load(std::shared_ptr<const GADataObject> data);
     bool hasInitialStock() const;
     bool restoreInitialStock();
+    bool mergePartitions();
     bool setStockPlacement(ga::coordinates::FrameTransformSnapshot placement);
     ga::coordinates::FrameTransformSnapshot stockPlacement() const;
     bool subtract(std::shared_ptr<const GADataObject> data);

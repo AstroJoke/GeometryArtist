@@ -22,6 +22,7 @@ public:
     GASpatialMeshSnapshot withPlacement(std::shared_ptr<const IGASpatialMotionBackend> backend,
                                         ga::coordinates::FrameTransformSnapshot placement) const;
     [[nodiscard]] std::unique_ptr<GAMeshDataObject> build(GASpatialMeshSnapshotPolicy policy = {}) const;
+    [[nodiscard]] GASpatialGeometryResult unite(const IGASpatialGeometryBackend& backend) const;
     [[nodiscard]] std::uint64_t revision() const noexcept
     {
         return revision_;

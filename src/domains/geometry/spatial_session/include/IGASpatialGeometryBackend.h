@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,10 @@ class IGASpatialGeometryBackend
 public:
     virtual ~IGASpatialGeometryBackend() = default;
     virtual GASpatialGeometryResult importGeometry(const GADataObject& source) const = 0;
+    virtual GASpatialGeometryResult unite(std::span<const GASpatialGeometry>) const
+    {
+        return {GAGeometryStatus::Unsupported, {}, "Native union is unsupported"};
+    }
     // Each plane must enclose the whole operand. Empty results leave all candidates eligible.
     virtual std::vector<ga::spatial_scene::ConservativeHalfspace>
     candidateHalfspaces(const GASpatialGeometry&, const GASpatialCandidateFilterPolicy&) const
