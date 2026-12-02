@@ -70,6 +70,7 @@ public:
     GASpatialSessionPolicy policy;
     GASpatialPreviewDisplayPolicy displayPolicy;
     std::optional<GASpatialOperandSnapshot> positionedOperand;
+    std::optional<GASpatialOperandSnapshot> lastCutOperand;
     std::optional<GASpatialOperandDisplay> desiredOperand, publishedOperand;
     std::string desiredOperandError, publishedOperandError;
     bool operandDirty = false;
@@ -105,6 +106,11 @@ public:
         {
             desiredOperandError = error.what();
         }
+    }
+    void publishCutOperand(const ImportJob& job, std::optional<std::size_t> sample = {})
+    {
+        updateOperand(job, sample);
+        lastCutOperand = positionedOperand;
     }
     GASpatialPreviewPoseState poseState;
     ga::session::Wakeup wakeup;
@@ -202,6 +208,13 @@ bool GASpatialPreviewSession::subtractPositionedOperand()
         return false;
     auto request = impl_->positionedOperand->request();
     return submitPlacement({}, std::move(request.source), std::move(request.localToScene), true);
+}
+std::optional<GASpatialOperandSnapshot> GASpatialPreviewSession::captureOperand() const
+{
+    impl_->check();
+    if (pending())
+        throw std::logic_error("Cannot capture a cutting operand while preview work is pending");
+    return impl_->lastCutOperand;
 }
 std::optional<GASpatialOperandSnapshot> GASpatialPreviewSession::capturePositionedOperand() const
 {
@@ -414,7 +427,7 @@ bool GASpatialPreviewSession::poll()
                             if (progress.step.status == GASpatialStepStatus::Published)
                             {
                                 ++impl_->poseState.published;
-                                impl_->updateOperand(*imported, progress.index);
+                                impl_->publishCutOperand(*imported, progress.index);
                             }
                         }))
                     throw std::runtime_error("Spatial pose runner is busy");
@@ -424,7 +437,7 @@ bool GASpatialPreviewSession::poll()
                                                      [this, imported](const auto& result)
                                                      {
                                                          if (result.status == GASpatialStepStatus::Published)
-                                                             impl_->updateOperand(*imported);
+                                                             impl_->publishCutOperand(*imported);
                                                          else if (result.status == GASpatialStepStatus::Failed)
                                                              impl_->error = result.message;
                                                      }))
@@ -449,6 +462,7 @@ bool GASpatialPreviewSession::poll()
             impl_->display = std::move(impl_->replacementDisplay);
             impl_->scene = std::move(impl_->replacementScene);
             impl_->positionedOperand.reset();
+            impl_->lastCutOperand.reset();
             impl_->desiredOperand.reset();
             impl_->publishedOperand.reset();
             impl_->desiredOperandError.clear();

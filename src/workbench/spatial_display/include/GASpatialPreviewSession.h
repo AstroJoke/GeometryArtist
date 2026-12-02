@@ -65,6 +65,8 @@ public:
     bool placeOperand(std::shared_ptr<const GADataObject> data, ga::coordinates::FrameTransformSnapshot placement);
     bool repositionOperand(ga::coordinates::FrameTransformSnapshot placement);
     bool subtractPositionedOperand();
+    // Settled endpoint of the most recently published cut, including a published miss.
+    std::optional<GASpatialOperandSnapshot> captureOperand() const;
     std::optional<GASpatialOperandSnapshot> capturePositionedOperand() const;
     bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
     GASpatialPreviewPoseState poseState() const;

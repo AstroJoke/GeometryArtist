@@ -341,6 +341,8 @@ void nonCuttingPlacement()
     require(model.subtract(cube(-1, 1)), "Static cut");
     drain();
     const auto cutSource = model.capturePositionedOperand()->request().source;
+    require(model.captureOperand() && model.captureOperand()->request().source == cutSource,
+            "Static cut did not retain its native source");
     require(cutSource != source && model.repositionOperand(first), "Reposition the last cutting operand");
     drain();
     require(model.capturePositionedOperand()->request().source == cutSource &&
@@ -469,6 +471,16 @@ void operandPoseDisplay()
     const auto display = model.operandDisplay();
     require(observed == 3 && display && display->sample == 2 && geometry->triangles.size() == 36,
             "No-op poses did not update the display");
+    const auto held = model.captureOperand();
+    require(held.has_value(), "Published sweep endpoint missing");
+    GACgalSpatialMotionAdapter placement;
+    const auto placed = held->prepare(placement);
+    require(placed.status == GAGeometryStatus::Success && placed.geometry, "Endpoint placement failed");
+    const auto bounds = placed.geometry->bounds();
+    require(bounds && std::abs(bounds->min[0] - 11.75) < 1e-12 && std::abs(bounds->max[0] - 12) < 1e-12 &&
+                std::abs(bounds->min[1] - 1) < 1e-12 &&
+                std::abs(signedVolume(*held->buildExportMesh(placement, *backend)) - .015625) < VolumeTolerance,
+            "Published snapshot used swept geometry or misplaced the endpoint");
     const auto& m = display->model.elements;
     require(std::abs(m[12] - 12) < 1e-5 && std::abs(m[13] - 1) < 1e-5 && std::abs(m[1] - 1) < 1e-5,
             "Sweep endpoint did not use parent rotation followed by scene displacement");
@@ -495,7 +507,8 @@ void operandPoseDisplay()
             "Preparation failure changed published operand");
     require(model.load(cube(0, 2)), "Operand display clear");
     drain();
-    require(!model.operandDisplay(), "New stock kept old operand");
+    require(!model.operandDisplay() && !model.captureOperand() && held->prepare(placement).geometry,
+            "Stock replacement did not retire the cut record or invalidated a captured snapshot");
     GASpatialPreviewMotion rotating;
     rotating.waypoints = {{}, {{.5, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, .2)}};
     rotating.policy.sampling.maximumTranslationStep = .25;
@@ -508,11 +521,16 @@ void operandPoseDisplay()
     }
     model.cancel();
     drain();
+    require(model.captureOperand() && model.captureOperand()->request().localToScene.approximatePose().translation.x == 0,
+            "Cancellation exported a step beyond its published prefix");
     require(model.poseState().published == 1 && model.operandDisplay() && model.operandDisplay()->sample == 0 &&
                 model.operandDisplay()->sceneRevision == model.captureMesh().revision(),
             "Cancelled prefix displayed an uncommitted pose");
     require(model.runPoses(cube(0, .25), rotating), "Rotating restart");
     drain();
+    require(model.captureOperand() &&
+                std::abs(model.captureOperand()->request().localToScene.approximatePose().translation.x - .25) < 1e-12,
+            "Failed step replaced the last published native pose");
     require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && model.poseState().published == 2 &&
                 model.operandDisplay()->sample == 1 &&
                 std::abs(model.operandDisplay()->model.elements[0] - std::cos(.1)) < 1e-5 &&

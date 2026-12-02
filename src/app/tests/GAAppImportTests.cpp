@@ -380,37 +380,9 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
           "Plugin-free generated mesh unavailable");
     finishPreview(independent);
 }
-void checkPositionedExport(const QString& plugin, const QString& root)
+void saveOperandFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output)
 {
-    geomart::GeometryArtistMain window;
-    check(window.initializeFileImport(plugin), "Operand export plugin");
-    const auto output = root + QString::fromUtf8("/\u5200\u5177 positioned.off");
-    check(!window.exportPositionedOperand(output), "Export accepted without an operand");
-    const auto stock = root + "/operand-export-stock.off", source = root + "/operand-export-source.off";
-    fixture(stock, cubeOff(0, 2));
-    fixture(source, cubeOff(2, 3));
-    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Load stock");
-    finishPreview(window);
-    check(window.importFile(source).status == GAFileStatus::Success, "Import export operand");
-    GASpatialPlacementSettings pose;
-    pose.translation = {-2, -2, -2};
-    check(window.placeSelectedOperand(pose), "Place cutter in stock");
-    finishPreview(window);
-    check(window.subtractPositionedOperand(), "Cut at previous pose");
-    finishPreview(window);
-    check(window.spatialPreviewError().isEmpty(), "Previous cut failed");
-
-    window.findChild<QListWidget*>("importedMeshList")->setCurrentRow(0);
-    window.findChild<QAction*>("actionShowSpatialOperand")->setChecked(false);
-    constexpr double X = 16'777'216.25;
-    pose.translation = {X, 10, -5};
-    pose.rotationRadians = std::numbers::pi / 2;
-    check(window.placeSelectedOperand(pose, true) && !window.exportPositionedOperand(output),
-          "Operand export accepted before repositioning finished");
-    finishPreview(window);
-    const auto camera = window.spatialCameraMatrix();
-    const auto bodies = window.displayedMeshCount();
-    auto* action = window.findChild<QAction*>("actionExportPositionedOperand");
+    auto* action = window.findChild<QAction*>(actionName);
     auto* menu = window.findChild<QMenu*>("menuFile");
     check(action && menu && menu->actions().contains(action), "File menu operand export entry missing");
     bool selected = false;
@@ -433,6 +405,40 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     action->trigger();
     check(selected && window.spatialPreviewPending() && !window.subtractPositionedOperand(),
           "Operand file dialog or background export failed");
+}
+void checkPositionedExport(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Operand export plugin");
+    const auto output = root + QString::fromUtf8("/\u5200\u5177 positioned.off");
+    check(!window.exportPositionedOperand(output), "Export accepted without an operand");
+    const auto stock = root + "/operand-export-stock.off", source = root + "/operand-export-source.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(source, cubeOff(2, 3));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Load stock");
+    finishPreview(window);
+    check(window.importFile(source).status == GAFileStatus::Success, "Import export operand");
+    GASpatialPlacementSettings pose;
+    pose.translation = {-2, -2, -2};
+    check(window.placeSelectedOperand(pose), "Place cutter in stock");
+    finishPreview(window);
+    const auto publishedPath = root + "/last-cut.off";
+    check(!window.exportSpatialOperand(publishedPath), "Free placement became a published cut");
+    check(window.subtractPositionedOperand() && !window.exportSpatialOperand(publishedPath), "Cut at previous pose");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Previous cut failed");
+
+    window.findChild<QListWidget*>("importedMeshList")->setCurrentRow(0);
+    window.findChild<QAction*>("actionShowSpatialOperand")->setChecked(false);
+    constexpr double X = 16'777'216.25;
+    pose.translation = {X, 10, -5};
+    pose.rotationRadians = std::numbers::pi / 2;
+    check(window.placeSelectedOperand(pose, true) && !window.exportPositionedOperand(output),
+          "Operand export accepted before repositioning finished");
+    finishPreview(window);
+    const auto camera = window.spatialCameraMatrix();
+    const auto bodies = window.displayedMeshCount();
+    saveOperandFromMenu(window, "actionExportPositionedOperand", output);
     finishPreview(window);
     check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
               window.displayedMeshCount() == bodies && window.artifactCount() == 2 && window.dataObjectCount() == 2,
@@ -465,6 +471,29 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     check(corners == 0xff, "Positioned OFF lost cube corners");
     check(!window.exportPositionedOperand(output + ".obj"), "Unsupported operand suffix accepted");
 
+    // The selected stock becomes a different positioned operand, while the cut still refers to the unit tool.
+    check(window.placeSelectedOperand(pose), "Select a different source for free placement");
+    finishPreview(window);
+    saveOperandFromMenu(window, "actionExportSpatialOperand", publishedPath);
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
+              window.displayedMeshCount() == bodies && window.dataObjectCount() == 2 && window.artifactCount() == 2,
+          "Published operand export changed the preview");
+    QFile publishedFile(publishedPath);
+    check(publishedFile.open(QIODevice::ReadOnly), "Published operand OFF missing");
+    const auto publishedBytes = publishedFile.readAll();
+    std::istringstream published(publishedBytes.toStdString());
+    check((published >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices == 8 && faces == 12,
+          "Published OFF topology wrong");
+    corners = 0;
+    for (unsigned i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check((published >> x >> y >> z) && (x == 0 || x == 1) && (y == 0 || y == 1) && (z == 0 || z == 1),
+              "Published OFF used the active operand or its new pose");
+        corners |= 1u << static_cast<unsigned>(x + 2 * y + 4 * z);
+    }
+    check(corners == 0xff, "Last cut OFF lost corners");
     pose.translation = {1e20, 0, 0};
     pose.rotationRadians = 0;
     check(window.placeSelectedOperand(pose, true), "Collapsed export fixture");

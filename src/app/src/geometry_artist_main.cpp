@@ -327,26 +327,32 @@ void geomart::GeometryArtistMain::treatAction()
                 if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
                     (void)exportSpatialMesh(dialog.selectedFiles().front());
             });
-    auto* exportPositioned = new QAction(tr("Export positioned operand..."), this);
-    exportPositioned->setObjectName("actionExportPositionedOperand");
-    ui_->menuFile->addAction(exportPositioned);
-    connect(exportPositioned, &QAction::triggered, this,
-            [this]
+    const auto addOperandExport = [this](const QString& title, const char* name, bool positioned)
+    {
+        auto* action = new QAction(title, this);
+        action->setObjectName(name);
+        ui_->menuFile->addAction(action);
+        connect(action, &QAction::triggered, this, [this, title, positioned]
+        {
+            if (!impl_->ready || spatialPreviewPending())
+                return;
+            const auto snapshot = positioned ? impl_->preview->capturePositionedOperand() : impl_->preview->captureOperand();
+            if (!snapshot)
             {
-                if (!impl_->ready || spatialPreviewPending())
-                    return;
-                if (!impl_->preview->capturePositionedOperand())
-                {
-                    statusBar()->showMessage(tr("No positioned operand is available."));
-                    return;
-                }
-                QFileDialog dialog(this, tr("Export operand at current pose"));
-                dialog.setAcceptMode(QFileDialog::AcceptSave);
-                dialog.setNameFilter(tr("OFF mesh (*.off)"));
-                dialog.setDefaultSuffix("off");
-                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-                    (void)exportPositionedOperand(dialog.selectedFiles().front());
-            });
+                statusBar()->showMessage(positioned ? tr("No positioned operand is available.")
+                                                    : tr("No cutting step has been published."));
+                return;
+            }
+            QFileDialog dialog(this, title);
+            dialog.setAcceptMode(QFileDialog::AcceptSave);
+            dialog.setNameFilter(tr("OFF mesh (*.off)"));
+            dialog.setDefaultSuffix("off");
+            if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                (void)exportSpatialOperand(dialog.selectedFiles().front(), positioned);
+        });
+    };
+    addOperandExport(tr("Export positioned operand..."), "actionExportPositionedOperand", true);
+    addOperandExport(tr("Export operand at last published cut pose..."), "actionExportSpatialOperand", false);
     auto* demoReport = new QAction(tr("Export last demo report..."), this);
     demoReport->setObjectName("actionExportDemoReport");
     ui_->menuFile->addAction(demoReport);
@@ -1084,12 +1090,18 @@ bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
 
 bool geomart::GeometryArtistMain::exportPositionedOperand(const QString& path)
 {
+    return exportSpatialOperand(path, true);
+}
+
+bool geomart::GeometryArtistMain::exportSpatialOperand(const QString& path, bool positioned)
+{
     if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
         return false;
-    auto snapshot = impl_->preview->capturePositionedOperand();
+    auto snapshot = positioned ? impl_->preview->capturePositionedOperand() : impl_->preview->captureOperand();
     if (!snapshot)
     {
-        statusBar()->showMessage(tr("No positioned operand is available."));
+        statusBar()->showMessage(positioned ? tr("No positioned operand is available.")
+                                            : tr("No cutting step has been published."));
         return false;
     }
     if (!impl_->meshExport->startOperand(std::move(*snapshot), path))
@@ -1097,7 +1109,8 @@ bool geomart::GeometryArtistMain::exportPositionedOperand(const QString& path)
         statusBar()->showMessage(impl_->meshExport->error());
         return false;
     }
-    statusBar()->showMessage(tr("Exporting operand at its current pose..."));
+    statusBar()->showMessage(positioned ? tr("Exporting operand at its current pose...")
+                                        : tr("Exporting operand at the last published cut pose..."));
     return true;
 }
 
