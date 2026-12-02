@@ -60,6 +60,8 @@ public:
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
     bool load(std::shared_ptr<const GADataObject> data);
+    bool hasInitialStock() const;
+    bool restoreInitialStock();
     bool setStockPlacement(ga::coordinates::FrameTransformSnapshot placement);
     ga::coordinates::FrameTransformSnapshot stockPlacement() const;
     bool subtract(std::shared_ptr<const GADataObject> data);

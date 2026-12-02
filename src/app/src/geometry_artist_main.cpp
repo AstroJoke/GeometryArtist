@@ -23,6 +23,7 @@
 #include "GAQtSpatialMeshExport.h"
 #include "GAQtHelicalMeshDialog.h"
 #include "GAQtSpatialPlacementDialog.h"
+#include <QScopeGuard>
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
@@ -131,6 +132,7 @@ public:
     // Controllers own their report for the lifetime of the window.
     const IGADemoRun* lastDemo = nullptr;
     QAction* showOperand = nullptr;
+    QAction* restoreStock = nullptr;
     GAOrbitCamera camera;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
@@ -277,6 +279,20 @@ void geomart::GeometryArtistMain::treatAction()
             {
                 refreshSpatialFrame();
             });
+    impl_->restoreStock = new QAction(tr("Restore initial stock"), this);
+    impl_->restoreStock->setObjectName("actionRestoreInitialStock");
+    impl_->restoreStock->setToolTip(tr("Restore the original stock as one uncut body at its current pose."));
+    impl_->restoreStock->setEnabled(false);
+    ui_->menuEdit->addAction(impl_->restoreStock);
+    connect(impl_->restoreStock, &QAction::triggered, this,
+            [this]
+            {
+                (void)restoreInitialStock();
+            });
+    connect(ui_->menuEdit, &QMenu::aboutToShow, this, [this]
+    {
+        impl_->restoreStock->setEnabled(canRestoreInitialStock());
+    });
     auto* stockPlacement = new QAction(tr("Set stock placement..."), this);
     stockPlacement->setObjectName("actionSetStockPlacement");
     ui_->menuEdit->addAction(stockPlacement);
@@ -891,6 +907,7 @@ bool geomart::GeometryArtistMain::subdividePreview(unsigned depth)
 }
 void geomart::GeometryArtistMain::pumpSpatialPreview()
 {
+    const auto updateRestore = qScopeGuard([this] { impl_->restoreStock->setEnabled(canRestoreInitialStock()); });
     try
     {
         if (impl_->meshExport->pending())
@@ -1237,6 +1254,22 @@ ga::coordinates::FrameTransformSnapshot placementPath(const GASpatialPlacementSe
     return path;
 }
 } // namespace
+
+bool geomart::GeometryArtistMain::canRestoreInitialStock() const
+{
+    return !spatialPreviewPending() && impl_->preview->hasInitialStock();
+}
+
+bool geomart::GeometryArtistMain::restoreInitialStock()
+{
+    if (spatialPreviewPending() || !impl_->preview->restoreInitialStock())
+        return false;
+    impl_->fitNextPublication = false;
+    impl_->poseProgress->hide();
+    impl_->restoreStock->setEnabled(false);
+    statusBar()->showMessage(tr("Restoring the initial stock at its current pose..."));
+    return true;
+}
 
 bool geomart::GeometryArtistMain::setStockPlacement(const GASpatialPlacementSettings& settings)
 {

@@ -144,6 +144,48 @@ void scheduler()
     drain(display);
     require(display.frame().meshes.size() == 2, "Scheduler could not resume after clear");
 }
+void restoreStock()
+{
+    auto backend = std::make_shared<Backend>();
+    GASpatialPreviewSession preview(backend);
+    auto data = std::make_shared<GAMeshDataObject>();
+    require(!preview.hasInitialStock() && !preview.restoreInitialStock(), "Restore without a successful load");
+    require(preview.load(data), "Restore source load");
+    drain(preview);
+    auto initial = backend->shape;
+    const auto imports = backend->imports.load();
+    backend->shape = std::make_shared<Shape>();
+    backend->shape->fail = true;
+    require(preview.load(data), "Rejected-display replacement fixture");
+    drain(preview);
+    require(preview.hasInitialStock() && preview.restoreInitialStock(), "Failed replacement lost restore point");
+    require(!preview.restoreInitialStock() && !preview.load(data), "Busy restore accepted mutation");
+    drain(preview);
+    require(preview.error().empty() && backend->imports == imports + 1, "Restore reimported neutral data");
+    auto displayed = preview.frame().meshes.front().geometry;
+    // Fault injection affects export only; no mutable real native geometry is used by this fixture.
+    initial->fail = true;
+    require(preview.restoreInitialStock(), "Failing restore request");
+    drain(preview);
+    require(!preview.error().empty() && preview.frame().meshes.front().geometry == displayed &&
+                preview.hasInitialStock(),
+            "Failed restore replaced scene or discarded restore point");
+    initial->fail = false;
+    initial->gate = std::make_shared<Gate>();
+    require(preview.restoreInitialStock(), "Gated restore");
+    preview.poll();
+    preview.poll(); // First poll captures; the next starts private export.
+    require(initial->gate->entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "Restore export not background");
+    preview.cancel();
+    initial->gate->release.set_value();
+    drain(preview);
+    require(preview.frame().meshes.front().geometry == displayed, "Cancelled restore published a frame");
+    initial->gate.reset();
+    require(preview.restoreInitialStock(), "Restore recovery");
+    drain(preview);
+    require(preview.error().empty() && backend->imports == imports + 1, "Restore recovery reimported source");
+}
 void previewCancellation()
 {
     auto backend = std::make_shared<Backend>();
@@ -196,6 +238,7 @@ int main()
     try
     {
         scheduler();
+        restoreStock();
         previewCancellation();
     }
     catch (const std::exception& e)

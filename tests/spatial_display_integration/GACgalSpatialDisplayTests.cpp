@@ -429,6 +429,59 @@ void positionedCut()
     require(!model.operandDisplay() && model.capturePositionedOperand()->request().source == source,
             "Positioned cut depended on the wireframe or replaced its source");
 }
+void restoreStock()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto drainPreview = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    auto original = cube(0, 2);
+    require(model.load(std::move(original)), "Restore initial source");
+    drainPreview();
+    require(model.subdivide(1), "Restore partition");
+    drainPreview();
+    require(model.subtract(cube(-1, 1)), "Restore cut");
+    drainPreview();
+    require(model.frame().meshes.size() == 7 && model.operandDisplay(), "Restore fixture incomplete");
+    require(model.restoreInitialStock(), "Restore enqueue");
+    model.cancel();
+    drainPreview();
+    require(model.frame().meshes.size() == 7 && model.operandDisplay(), "Cancelled restore damaged published result");
+    require(model.restoreInitialStock(), "Restore after cancel");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 1 &&
+                !model.operandDisplay() && std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance,
+            "Restore did not recover original volume/clear operand");
+    require(model.subtract(cube(-1, 3)), "Full deletion fixture");
+    drainPreview();
+    require(model.frame().meshes.empty() && model.hasInitialStock(), "Empty result lost stock source");
+    ga::coordinates::FrameTransformSnapshot moved;
+    moved.steps = {{{{10, 5, -3}, {0, 0, 1, 0}}, false}};
+    require(model.setStockPlacement(moved), "Set current pose after complete stock removal");
+    require(model.restoreInitialStock(), "Restore from empty");
+    drainPreview();
+    const auto restoredBounds = model.bounds();
+    require(restoredBounds && restoredBounds->min == std::array<double, 3>{8, 3, -3} &&
+                restoredBounds->max == std::array<double, 3>{10, 5, -1} &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance,
+            "Restore from empty lost the original geometry or the pose set after cutting");
+    require(model.load(cube(0, 3)), "New source fixture");
+    drainPreview();
+    require(model.subtract(cube(-1, 1)), "New source cut");
+    drainPreview();
+    require(model.load(mesh({0, 0, 0, 1, 0, 0, 0, 1, 0}, {0, 1, 2})), "Failed load fixture");
+    drainPreview();
+    require(!model.error().empty() && model.restoreInitialStock(), "Failure discarded last successful source");
+    drainPreview();
+    require(model.error().empty() && std::abs(signedVolume(*model.captureMesh().build()) - 27) < VolumeTolerance,
+            "Restored an outdated source after successful replacement");
+}
 void stockPlacement()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -520,6 +573,16 @@ void stockPlacement()
     endpoint.translation = {};
     endpoint.localToScene.steps.push_back({{{.3, .2, -.1}, {}}, false});
     same(operand.geometry, motion->prepare(endpoint).geometry);
+    const auto stockModel = model.frame().meshes.front().model;
+    require(model.restoreInitialStock(), "Restore rotated stock");
+    drain();
+    const auto restored = model.frame();
+    require(restored.meshes.size() == 1 && restored.meshes.front().model == stockModel &&
+                model.stockPlacement().steps.size() == path.steps.size() &&
+                model.bounds()->contains(*referenceStock.geometry->bounds()) &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance &&
+                !model.captureOperand() && !model.capturePositionedOperand(),
+            "Restore changed stock placement, lost initial geometry or retained a cutting operand");
     require(model.load(cube(0, 2)), "Stock replacement reset");
     drain();
     require(model.stockPlacement().steps.empty() && model.bounds()->min[0] == 0, "New stock retained old placement");
@@ -726,6 +789,7 @@ int main()
         mixedPreview();
         nonCuttingPlacement();
         positionedCut();
+        restoreStock();
         stockPlacement();
         operandPoseDisplay();
     }

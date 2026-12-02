@@ -68,6 +68,8 @@ public:
     [[nodiscard]] bool runBunnyDemo(GABunnyRunSettings settings = {});
     [[nodiscard]] bool runSphereDemo(unsigned level = 1, unsigned partitionDepth = 1);
     [[nodiscard]] bool subtractPositionedOperand();
+    [[nodiscard]] bool canRestoreInitialStock() const;
+    [[nodiscard]] bool restoreInitialStock();
     [[nodiscard]] bool setStockPlacement(const GASpatialPlacementSettings& settings);
     [[nodiscard]] bool placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned = false);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);

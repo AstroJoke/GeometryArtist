@@ -12,11 +12,12 @@
 namespace
 {
 constexpr std::size_t ImportQueueLimit = 1;
+enum class StockReplacement { None, Load, Restore };
 struct ImportJob
 {
     std::shared_ptr<const ga::render::MeshGeometry> operand;
     std::string operandError;
-    bool replace = false;
+    StockReplacement replacement = StockReplacement::None;
     ga::coordinates::FrameTransformSnapshot outputFromScene;
     std::optional<GASpatialOperandSnapshot> placement;
     GASpatialGeometry placedCutter;
@@ -100,7 +101,8 @@ public:
     ga::session::Wakeup wakeup;
     std::unique_ptr<GASpatialPoseSession> scene;
     std::unique_ptr<GASpatialDisplayScheduler> display;
-    bool stockLoaded = false;
+    GASpatialGeometry initialStock;
+    GASpatialGeometry nextInitialStock; // Set only when publishing a newly loaded stock.
     ga::coordinates::FrameTransformSnapshot stockToWorld;
     ga::render::Matrix4f stockModel;
     bool stockPlacementDirty = false;
@@ -211,6 +213,24 @@ bool GASpatialPreviewSession::load(std::shared_ptr<const GADataObject> data)
 {
     return submit(std::move(data), true);
 }
+bool GASpatialPreviewSession::hasInitialStock() const
+{
+    impl_->check();
+    return bool(impl_->initialStock);
+}
+bool GASpatialPreviewSession::restoreInitialStock()
+{
+    impl_->check();
+    if (pending() || !impl_->initialStock)
+        return false;
+    auto job = std::make_shared<ImportJob>();
+    job->replacement = StockReplacement::Restore;
+    job->result = {GAGeometryStatus::Success, impl_->initialStock, {}};
+    impl_->imported = std::move(job);
+    impl_->error.clear();
+    impl_->notify();
+    return true;
+}
 bool GASpatialPreviewSession::subtract(std::shared_ptr<const GADataObject> data)
 {
     return submit(std::move(data), false);
@@ -317,7 +337,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     const auto operationCount = motion ? motion->operations.size() : 0;
     const auto sampling = motion ? std::optional(motion->policy) : std::nullopt;
     auto job = std::make_shared<ImportJob>();
-    job->replace = replace;
+    job->replacement = replace ? StockReplacement::Load : StockReplacement::None;
     if (!replace)
         job->outputFromScene = impl_->worldToStock();
     ga::session::Operation operation;
@@ -343,7 +363,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
             job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
                                                                     motion->parentToScene, motion->waypoints,
                                                                     motion->policy);
-        if (!job->replace && !motion && !job->outputFromScene.steps.empty())
+        if (!motion && !job->outputFromScene.steps.empty())
         {
             GASpatialMotionRequest request;
             request.source = job->result.geometry;
@@ -416,13 +436,15 @@ bool GASpatialPreviewSession::poll()
         const auto imported = std::exchange(impl_->imported, {});
         try
         {
-            if (imported->replace)
+            if (imported->replacement != StockReplacement::None)
             {
                 auto scene = impl_->makeScene();
                 scene->insert(imported->result.geometry);
                 auto display = std::make_unique<GASpatialDisplayScheduler>(scene->scene(), impl_->wakeup);
                 impl_->replacementDisplay = std::move(display);
                 impl_->replacementScene = std::move(scene);
+                if (imported->replacement == StockReplacement::Load)
+                    impl_->nextInitialStock = imported->result.geometry;
                 impl_->replacementDisplay->request();
             }
             else if (imported->placement && !imported->placedCutter)
@@ -502,9 +524,13 @@ bool GASpatialPreviewSession::poll()
             // Publish the replacement only after its first frame is ready.
             impl_->display = std::move(impl_->replacementDisplay);
             impl_->scene = std::move(impl_->replacementScene);
-            impl_->stockLoaded = true;
-            impl_->stockToWorld = {};
-            impl_->stockModel = {};
+            // A new load establishes a local frame. Restore reuses the current frame and original source.
+            if (impl_->nextInitialStock)
+            {
+                impl_->initialStock = std::move(impl_->nextInitialStock);
+                impl_->stockToWorld = {};
+                impl_->stockModel = {};
+            }
             impl_->positionedOperand.reset();
             impl_->lastCutOperand.reset();
             impl_->desiredOperand.reset();
@@ -519,6 +545,7 @@ bool GASpatialPreviewSession::poll()
             impl_->error = impl_->replacementDisplay->error();
             impl_->replacementDisplay.reset();
             impl_->replacementScene.reset();
+            impl_->nextInitialStock.reset();
         }
     }
     const auto revision = impl_->scene->scene().revision();
@@ -626,12 +653,22 @@ std::string GASpatialPreviewSession::operandDisplayError() const
 bool GASpatialPreviewSession::setStockPlacement(ga::coordinates::FrameTransformSnapshot placement)
 {
     impl_->check();
-    if (pending() || !impl_->stockLoaded || impl_->display->revision() != impl_->scene->scene().revision() ||
+    if (pending() || !impl_->initialStock || impl_->display->revision() != impl_->scene->scene().revision() ||
         (!placement.steps.empty() && (!impl_->motion || !impl_->motion->supportsOutputFrame())))
         return false;
     try
     {
         auto model = gaSpatialOperandModel(placement);
+        // The full original stock must also be displayable if restored after a partial or complete cut.
+        if (!placement.steps.empty())
+        {
+            GASpatialMotionRequest request;
+            request.source = impl_->initialStock;
+            request.localToScene = placement;
+            const auto initialBounds = impl_->motion->enclose(request);
+            if (!initialBounds || !initialBounds->valid())
+                throw std::invalid_argument("Invalid initial stock bounds at this placement");
+        }
         auto bounds = impl_->worldBounds(placement);
         impl_->stockToWorld = std::move(placement);
         impl_->stockModel = model;

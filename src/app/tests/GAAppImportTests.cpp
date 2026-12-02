@@ -503,6 +503,41 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     check(!window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly) && file.readAll() == bytes,
           "Collapsed OFF coordinates replaced the previous export");
 }
+void checkRestoreStock(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    auto* restore = window.findChild<QAction*>("actionRestoreInitialStock");
+    check(restore && !restore->isEnabled() && !window.restoreInitialStock(), "Empty restore entry");
+    check(window.initializeFileImport(plugin), "Restore plugin");
+    const auto stock = root + "/restore-stock.off", cutter = root + "/restore-cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(-1, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Restore stock");
+    finishPreview(window);
+    check(restore->isEnabled() && window.canRestoreInitialStock(), "Loaded stock not restorable");
+    check(window.subdividePreview(1), "Restore partition");
+    finishPreview(window);
+    check(window.importFile(cutter).status == GAFileStatus::Success && window.subtractSelectedMesh(), "Restore cutter");
+    finishPreview(window);
+    QCoreApplication::processEvents();
+    check(window.displayedMeshCount() == 7 && window.spatialOperandModel(), "Restore cut fixture");
+    const auto camera = window.spatialCameraMatrix();
+    const auto selection = window.findChild<QListWidget*>("importedMeshList")->currentRow();
+    restore->trigger();
+    check(window.spatialPreviewPending() && !window.restoreInitialStock(),
+          "Restore not exclusive");
+    window.findChild<QAction*>("actionReset")->trigger();
+    finishPreview(window);
+    check(window.displayedMeshCount() == 7 && window.spatialOperandModel(), "Stop did not cancel unpublished restore");
+    check(window.restoreInitialStock(), "Restore restart");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 1 && !window.spatialOperandModel() && window.spatialPreviewError().isEmpty(),
+          "Restore result missing");
+    check(window.artifactCount() == 2 && window.dataObjectCount() == 2 && window.spatialCameraMatrix() == camera,
+          "Restore changed imported artifacts or user camera");
+    check(window.findChild<QListWidget*>("importedMeshList")->currentRow() == selection, "Restore changed selection");
+    check(window.canRestoreInitialStock() && restore->isEnabled(), "Restore entry did not recover");
+}
 void checkStockPlacement(const QString& plugin, const QString& root)
 {
     geomart::GeometryArtistMain window;
@@ -560,6 +595,25 @@ void checkStockPlacement(const QString& plugin, const QString& root)
     }
     check(lo == 10 && hi == 12 && window.displayedMeshCount() == 7, "World export transformed twice or changed parts");
     check(window.artifactCount() == 2, "Stock export altered artifacts");
+    check(window.restoreInitialStock(), "Restore moved stock from the window");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1 && !window.spatialOperandModel(),
+          "Restore did not publish the original single body");
+    check(window.exportSpatialMesh(output), "Export restored stock");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly), "Restored stock OFF missing");
+    std::istringstream restored(file.readAll().toStdString());
+    check((restored >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices == 8 && faces == 12,
+          "Restore exported an already cut or partitioned mesh");
+    unsigned corners = 0;
+    for (std::size_t i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check((restored >> x >> y >> z) && (x == 10 || x == 12) && (y == 10 || y == 12) && (z == 10 || z == 12),
+              "Restore lost the stock's current world pose");
+        corners |= 1u << ((x == 12) + 2 * (y == 12) + 4 * (z == 12));
+    }
+    check(corners == 0xff, "Restored OFF lost stock corners");
 }
 void checkMeshExport(const QString& plugin, const QString& root)
 {
@@ -1365,6 +1419,7 @@ int main(int argc, char* argv[])
             checkNonCuttingPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkPositionedExport(QString::fromUtf8(argv[1]), temporary.path());
+            checkRestoreStock(QString::fromUtf8(argv[1]), temporary.path());
             checkStockPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
 #endif
