@@ -17,6 +17,7 @@
 #include "GADemoReplayWorkflow.h"
 #include "GACgalMeshInputRepairer.h"
 #include "GAQtMeshRepairDialog.h"
+#include "GAMeshRepairSession.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
@@ -122,6 +123,7 @@ public:
 #ifdef GA_APP_SPATIAL_PREVIEW
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<GAMeshRepairSession> repair;
     std::unique_ptr<GAHelicalMeshSession> helical;
     std::unique_ptr<GAQtSpatialMeshExport> meshExport;
     std::unique_ptr<GASpatialPreviewSession> preview;
@@ -133,6 +135,25 @@ public:
     std::unique_ptr<GASphereDemoController> sphereDemo;
     // Controllers own their report for the lifetime of the window.
     const IGADemoRun* lastDemo = nullptr;
+    void publishMesh(std::unique_ptr<GAMeshDataObject> mesh, const char* name, const QString& summary,
+                     const QString& tooltip)
+    {
+        auto item = std::make_unique<QListWidgetItem>(summary);
+        item->setToolTip(tooltip);
+        const auto handle = data.registe(std::move(mesh));
+        auto releaseData = qScopeGuard([&] { (void)data.release(handle); });
+        const auto artifact = artifacts.create(GAArtifactType::Mesh, name, "application/x-geometry-artist-data", handle);
+        if (artifact == GAInvalidArtifactId)
+            throw std::runtime_error("Cannot publish mesh artifact");
+        auto removeArtifact = qScopeGuard([&] { (void)artifacts.remove(artifact); });
+        item->setData(Qt::UserRole, QVariant::fromValue(static_cast<qulonglong>(artifact)));
+        importedMeshes->addItem(item.get());
+        auto* published = item.release();
+        removeArtifact.dismiss();
+        releaseData.dismiss();
+        importedMeshes->setCurrentItem(published);
+    }
+
     QAction* showOperand = nullptr;
     QAction* restoreStock = nullptr;
     GAOrbitCamera camera;
@@ -167,6 +188,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->repair.reset();
     impl_->helical.reset();
     impl_->meshExport.reset(); // Join before the file service shuts down.
     impl_->replayDemo.reset();
@@ -233,6 +255,7 @@ void geomart::GeometryArtistMain::treatGUI()
         geometry, GASpatialSessionPolicy{}, wakeup, motion, GASpatialPreviewDisplayPolicy{.prepareOperand = true});
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
+    impl_->repair = std::make_unique<GAMeshRepairSession>(std::make_shared<GACgalMeshInputRepairer>(), wakeup);
     impl_->helical = std::make_unique<GAHelicalMeshSession>(std::make_shared<GACgalSpatialGeometryAdapter>(), wakeup);
     impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup, motion, geometry);
     impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
@@ -338,6 +361,17 @@ void geomart::GeometryArtistMain::treatAction()
             [this]
             {
                 (void)subtractPositionedOperand();
+            });
+    auto* repair = new QAction(tr("Repair selected mesh..."), this);
+    repair->setObjectName("actionRepairSelectedMesh");
+    ui_->menuEdit->addAction(repair);
+    connect(repair, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending() || !impl_->importedMeshes->currentItem())
+                    return;
+                if (const auto options = gaRequestMeshRepair(this, false))
+                    (void)repairSelectedMesh(*options);
             });
     auto* helix = new QAction(tr("Generate helical mesh..."), this);
     helix->setObjectName("actionGenerateHelicalMesh");
@@ -677,6 +711,12 @@ void geomart::GeometryArtistMain::treatAction()
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
+                if (impl_->repair->pending())
+                {
+                    impl_->repair->cancel();
+                    statusBar()->showMessage(tr("Mesh repair cancelled."));
+                    return;
+                }
                 if (impl_->helical->pending())
                 {
                     impl_->helical->cancel();
@@ -824,6 +864,8 @@ QString geomart::GeometryArtistMain::fileImportError() const
 GAImportResult geomart::GeometryArtistMain::importFile(const QString& filePath)
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
+    if (impl_->repair->pending())
+        return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Mesh repair is in progress"};
     if (impl_->helical->pending())
         return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Helical mesh generation is in progress"};
     if (impl_->meshExport->pending())
@@ -952,6 +994,33 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
                                              : tr("Mesh export failed: %1").arg(impl_->meshExport->error()));
             return;
         }
+        if (impl_->repair->pending())
+        {
+            impl_->repair->poll();
+            if (impl_->repair->pending())
+                return;
+            if (auto mesh = impl_->repair->takeMesh())
+            {
+                const auto& report = impl_->repair->report();
+                const auto summary = tr("Repaired mesh — %1 vertices, %2 triangles")
+                                         .arg(static_cast<qulonglong>(report.outputVertices))
+                                         .arg(static_cast<qulonglong>(report.outputTriangles));
+                impl_->publishMesh(std::move(mesh), "Repaired mesh", summary,
+                                   tr("Select to preview or use as an operand."));
+                statusBar()->showMessage(tr("Repair: %1 merged vertices, %2 degenerate and %3 duplicate triangles "
+                                            "removed; %4 holes filled. Stock unchanged.")
+                                             .arg(static_cast<qulonglong>(report.mergedVertices))
+                                             .arg(static_cast<qulonglong>(report.removedDegenerateTriangles))
+                                             .arg(static_cast<qulonglong>(report.removedDuplicateTriangles))
+                                             .arg(static_cast<qulonglong>(report.filledHoles)));
+            }
+            else
+                statusBar()->showMessage(
+                    impl_->repair->status() == GAGeometryStatus::Cancelled
+                        ? tr("Mesh repair cancelled.")
+                        : tr("Mesh repair failed: %1").arg(QString::fromStdString(impl_->repair->error())));
+            return;
+        }
         if (impl_->helical->pending())
         {
             impl_->helical->poll();
@@ -960,27 +1029,11 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             if (auto mesh = impl_->helical->takeMesh())
             {
                 const auto& report = impl_->helical->report();
-                const auto handle = impl_->data.registe(std::move(mesh));
-                GAArtifactId artifact = GAInvalidArtifactId;
-                try
-                {
-                    artifact = impl_->artifacts.create(GAArtifactType::Mesh, "Helical mesh",
-                                                       "application/x-geometry-artist-data", handle);
-                    if (artifact == GAInvalidArtifactId)
-                        throw std::runtime_error("Cannot publish helical artifact");
-                }
-                catch (...)
-                {
-                    (void)impl_->data.release(handle);
-                    throw;
-                }
                 const auto summary = tr("Helical mesh — %1 vertices, %2 triangles")
                                          .arg(static_cast<qulonglong>(report.vertices))
                                          .arg(static_cast<qulonglong>(report.triangles));
-                auto* item = new QListWidgetItem(summary, impl_->importedMeshes);
-                item->setData(Qt::UserRole, QVariant::fromValue(static_cast<qulonglong>(artifact)));
-                item->setToolTip(tr("Generated +Y helix; select as an operand or load into preview."));
-                impl_->importedMeshes->setCurrentItem(item);
+                impl_->publishMesh(std::move(mesh), "Helical mesh", summary,
+                                   tr("Generated +Y helix; select as an operand or load into preview."));
                 statusBar()->showMessage(tr("%1; generation %2 ms, validation %3 ms. Stock unchanged.")
                                              .arg(summary)
                                              .arg(report.generationMs)
@@ -1113,6 +1166,24 @@ bool geomart::GeometryArtistMain::runDemoReplay(const QString& path)
     return true;
 }
 
+bool geomart::GeometryArtistMain::repairSelectedMesh(const GAMeshInputRepairOptions& options)
+{
+    if (spatialPreviewPending())
+        return false;
+    auto* item = impl_->importedMeshes->currentItem();
+    if (!item)
+        return false;
+    const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
+    if (!impl_->repair->start(impl_->data.access(impl_->artifacts.dataHandle(artifact)), options))
+        return false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Repairing selected mesh..."));
+    return true;
+}
+QString geomart::GeometryArtistMain::meshRepairError() const
+{
+    return QString::fromStdString(impl_->repair->error());
+}
 bool geomart::GeometryArtistMain::generateHelicalMesh(const GAHelicalMeshRequest& request)
 {
     if (spatialPreviewPending())
@@ -1611,7 +1682,8 @@ std::optional<std::array<float, 16>> geomart::GeometryArtistMain::spatialOperand
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->helical->pending() || impl_->meshExport->pending() || impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
+    return impl_->repair->pending() || impl_->helical->pending() || impl_->meshExport->pending() ||
+           impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
            impl_->randomDemo->active() || impl_->replayDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const

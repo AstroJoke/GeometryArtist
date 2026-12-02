@@ -527,6 +527,91 @@ void checkPositionedExport(const QString& plugin, const QString& root)
     check(!window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly) && file.readAll() == bytes,
           "Collapsed OFF coordinates replaced the previous export");
 }
+void checkRepairEntry(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Repair plugin");
+    check(!window.repairSelectedMesh({}), "Repair accepted without a selected mesh");
+    const auto stock = root + "/repair-stock.off", open = root + "/repair-open.off";
+    fixture(stock, cubeOff(0, 2));
+    auto lines = cubeOff(0, 1).split('\n');
+    lines[1] = "8 10 0";
+    lines.removeAt(10);
+    lines.removeAt(10);
+    fixture(open, lines.join('\n'));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Repair stock");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Partition repair stock");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 8, "Missing stock partitions");
+    check(window.importFile(open).status == GAFileStatus::Success, "Open repair source import");
+
+    check(window.repairSelectedMesh({}), "Default repair not accepted");
+    check(!window.subdividePreview() && !window.exportSpatialMesh(root + "/busy-repair.off") &&
+              window.importFile(stock).status != GAFileStatus::Success,
+          "Repair did not reserve application mutation");
+    finishPreview(window);
+    check(!window.meshRepairError().isEmpty() && window.artifactCount() == 2 && window.displayedMeshCount() == 8,
+          "Failed repair published data or damaged stock");
+    auto* action = window.findChild<QAction*>("actionRepairSelectedMesh");
+    auto* menu = window.findChild<QMenu*>("menuEdit");
+    check(action && menu && menu->actions().contains(action), "Repair menu missing");
+    auto* list = window.findChild<QListWidget*>("importedMeshList");
+    const auto sourceId = list->currentItem()->data(Qt::UserRole);
+    QTimer::singleShot(0, &window, [&]
+    {
+        if (auto* dialog = window.findChild<QDialog*>("meshRepairDialog"))
+            dialog->reject();
+    });
+    action->trigger();
+    check(!window.spatialPreviewPending() && list->count() == 2, "Dismissed repair dialog submitted work");
+    bool opened = false;
+    QTimer::singleShot(0, &window,
+                       [&]
+                       {
+                           if (auto* dialog = window.findChild<QDialog*>("meshRepairDialog"))
+                           {
+                               auto* fill = dialog->findChild<QCheckBox*>("repairFillHoles");
+                               auto* planar = dialog->findChild<QCheckBox*>("repairPlanar");
+                               auto* split = dialog->findChild<QCheckBox*>("repairSplit");
+                               auto* stitch = dialog->findChild<QCheckBox*>("repairStitch");
+                               opened = dialog->windowTitle() == "Repair selected mesh" && fill && !fill->isChecked() &&
+                                        planar && !planar->isChecked() && split && !split->isChecked() &&
+                                        stitch && !stitch->isChecked();
+                               if (!opened)
+                               {
+                                   dialog->reject();
+                                   return;
+                               }
+                               planar->setChecked(true);
+                               fill->setChecked(true);
+                               dialog->findChild<QSpinBox*>("repairHoleEdges")->setValue(4);
+                               dialog->accept();
+                           }
+                       });
+    action->trigger();
+    check(opened && window.spatialPreviewPending(), "Repair dialog or defaults failed");
+    list->setCurrentRow(0); // The worker already holds the chosen source.
+    finishPreview(window);
+    check(window.meshRepairError().isEmpty() && window.artifactCount() == 3 && window.dataObjectCount() == 3 &&
+              window.displayedMeshCount() == 8,
+          "Repaired mesh not independently published");
+    check(list->count() == 3 && list->currentRow() == 2 && list->item(1)->data(Qt::UserRole) == sourceId &&
+              list->currentItem()->data(Qt::UserRole) != sourceId, "Repair did not select a separate artifact");
+    check(window.previewSelectedMesh(), "Repaired artifact cannot preview");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Repaired artifact is not a valid solid");
+    list->setCurrentRow(1);
+    check(window.previewSelectedMesh(), "Original open mesh preview fixture");
+    finishPreview(window);
+    check(!window.spatialPreviewError().isEmpty(), "Repair modified original open mesh");
+    GAMeshInputRepairOptions options;
+    options.fillHoles = true;
+    check(window.repairSelectedMesh(options), "Cancel repair start");
+    window.findChild<QAction*>("actionReset")->trigger();
+    finishPreview(window);
+    check(window.artifactCount() == 3 && window.dataObjectCount() == 3, "Cancelled repair published data");
+}
 void checkRestoreStock(const QString& plugin, const QString& root)
 {
     geomart::GeometryArtistMain window;
@@ -1511,6 +1596,7 @@ int main(int argc, char* argv[])
             checkNonCuttingPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkPositionedExport(QString::fromUtf8(argv[1]), temporary.path());
+            checkRepairEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkRestoreStock(QString::fromUtf8(argv[1]), temporary.path());
             checkStockPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());

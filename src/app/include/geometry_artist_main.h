@@ -56,6 +56,8 @@ public:
     [[nodiscard]] bool runDemoReplay(const QString& path);
     [[nodiscard]] bool generateHelicalMesh(const GAHelicalMeshRequest& request);
     [[nodiscard]] QString helicalMeshError() const;
+    [[nodiscard]] bool repairSelectedMesh(const GAMeshInputRepairOptions& options);
+    [[nodiscard]] QString meshRepairError() const;
     [[nodiscard]] bool exportSpatialOperand(const QString& path, bool positioned = false);
     [[nodiscard]] bool exportPositionedOperand(const QString& path);
     [[nodiscard]] bool exportSpatialMesh(const QString& path, bool unite = false);

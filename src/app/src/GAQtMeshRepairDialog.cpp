@@ -6,15 +6,15 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QSpinBox>
-std::optional<GAMeshInputRepairOptions> gaRequestMeshRepair(QWidget* parent)
+std::optional<GAMeshInputRepairOptions> gaRequestMeshRepair(QWidget* parent, bool forExport)
 {
     GAMeshInputRepairOptions options;
     QDialog dialog(parent);
     dialog.setObjectName("meshRepairDialog");
-    dialog.setWindowTitle(QObject::tr("Repair unified mesh for export"));
+    dialog.setWindowTitle(forExport ? QObject::tr("Repair unified mesh for export") : QObject::tr("Repair selected mesh"));
     QFormLayout form(&dialog);
     auto* text = new QLabel(
-        QObject::tr("Repair applies to the exported copy. Vertex splitting changes topology and hole filling adds surfaces."),
+        QObject::tr("Repair creates a separate mesh. Vertex splitting changes topology and hole filling adds surfaces."),
         &dialog);
     text->setWordWrap(true);
     form.addRow(text);

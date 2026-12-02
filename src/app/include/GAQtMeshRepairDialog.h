@@ -4,5 +4,5 @@
 
 #include <optional>
 class QWidget;
-std::optional<GAMeshInputRepairOptions> gaRequestMeshRepair(QWidget* parent);
+std::optional<GAMeshInputRepairOptions> gaRequestMeshRepair(QWidget* parent, bool forExport = true);
 #endif
