@@ -116,6 +116,11 @@ void format()
     invalid.motion.operations[0].translation.x = 1;
     rejected([&] { (void)gaDemoReplay(invalid); });
     invalid = sphere;
+    invalid.motion.sourcePrecision = GAGeometryInputPrecision{4};
+    rejected([&] { (void)gaDemoReplay(invalid); });
+    invalid.motion.sourcePrecision = GAGeometryInputPrecision{};
+    rejected([&] { (void)gaDemoReplay(invalid); });
+    invalid = sphere;
     invalid.motion.parentToScene.from = {1};
     rejected([&] { (void)gaDemoReplay(invalid); });
     invalid = sphere;

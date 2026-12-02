@@ -236,6 +236,66 @@ void stockImportPrecision()
             "Failed quantized import replaced the stock");
     checkBounds(-0.5, 0.5);
 }
+void operandImportPrecision()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>(GAGeometryInputPrecision{2});
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto settle = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    constexpr double ToolSide = 0.6875, Travel = 0.125;
+    std::shared_ptr<const GADataObject> cutter = cube(0, ToolSide);
+    ga::coordinates::RigidPose end;
+    end.translation.x = Travel;
+    const auto run = [&](GASpatialPreviewMotion motion, double side)
+    {
+        require(model.load(cube(0, 2)), "Load stock for operand precision");
+        settle();
+        const auto precision = motion.sourcePrecision;
+        require(model.runPoses(cutter, motion), "Submit operand with requested precision");
+        motion.sourcePrecision = GAGeometryInputPrecision{1};
+        settle();
+        const auto state = model.poseState();
+        require(state.status == GASpatialPreviewPoseStatus::Completed && state.published == 2 &&
+                    state.sourcePrecision == precision, "Lost operand precision during preparation");
+        const double volume = signedVolume(*model.captureMesh().build());
+        require(std::abs(volume - (8 - side * side * (side + Travel))) < VolumeTolerance,
+                "Cut used the wrong tool dimensions or quantized its travel");
+        const auto operand = model.captureOperand();
+        const auto bounds = operand ? operand->request().source->bounds() : std::nullopt;
+        require(bounds && bounds->max[0] == side, "Published tool has wrong dimensions");
+    };
+    GASpatialPreviewMotion sampled;
+    sampled.waypoints = {{}, end};
+    sampled.policy.sampling.maximumTranslationStep = Travel;
+    sampled.sourcePrecision = GAGeometryInputPrecision{4};
+    run(sampled, 0.75);
+    GASpatialPreviewMotion mixed;
+    mixed.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    mixed.operations = {{{}, GASpatialMotionOperation::Placement, {}},
+                        {{}, GASpatialMotionOperation::ConvexTranslation, {Travel, 0, 0}}};
+    mixed.sourcePrecision = GAGeometryInputPrecision{};
+    run(mixed, ToolSide);
+    mixed.sourcePrecision.reset();
+    run(mixed, 0.5);
+
+    const auto frame = model.frame();
+    const auto publishedSource = model.captureOperand()->request().source;
+    mixed.sourcePrecision = GAGeometryInputPrecision{1};
+    require(model.runPoses(cube(0, 0.125), mixed), "Submit tool that collapses on the grid");
+    settle();
+    const auto failed = model.poseState();
+    require(failed.status == GASpatialPreviewPoseStatus::Failed && !model.error().empty() && failed.published == 0 &&
+                failed.sourcePrecision == mixed.sourcePrecision, "Collapsed tool started a pose sequence");
+    const auto retained = model.captureOperand();
+    require(frame.meshes.at(0).geometry == model.frame().meshes.at(0).geometry &&
+                retained && retained->request().source == publishedSource, "Failed import changed the stock or tool");
+}
 void posePreview()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -962,6 +1022,7 @@ int main()
         resultSnapshot();
         solidExportPreparation();
         stockImportPrecision();
+        operandImportPrecision();
         posePreview();
         mixedPreview();
         nonCuttingPlacement();

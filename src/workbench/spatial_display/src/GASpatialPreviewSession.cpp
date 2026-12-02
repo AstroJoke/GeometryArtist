@@ -323,7 +323,8 @@ bool GASpatialPreviewSession::runPoses(std::shared_ptr<const GADataObject> data,
     impl_->check();
     if (!impl_->motion)
         return false;
-    return submit(std::move(data), false, std::move(motion));
+    const auto precision = motion.sourcePrecision;
+    return submit(std::move(data), false, std::move(motion), precision);
 }
 GASpatialPreviewPoseState GASpatialPreviewSession::poseState() const
 {
@@ -400,6 +401,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     {
         impl_->poseState = {};
         impl_->poseState.accepted = ga::session::StepClock::now();
+        impl_->poseState.sourcePrecision = precision;
         impl_->poseState.sampling = sampling;
         impl_->poseState.waypoints = waypointCount;
         impl_->poseState.inputOperations = operationCount;

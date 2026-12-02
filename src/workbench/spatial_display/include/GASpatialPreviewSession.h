@@ -14,6 +14,8 @@ struct GASpatialPreviewMotion
     std::vector<ga::coordinates::RigidPose> waypoints;
     GASpatialPoseSequencePolicy policy;
     std::vector<GASpatialPoseOperation> operations;
+    // Applied once to the original operand mesh. Omit to use the backend's import policy.
+    std::optional<GAGeometryInputPrecision> sourcePrecision;
 };
 enum class GASpatialPreviewPoseStatus
 {
@@ -46,6 +48,7 @@ struct GASpatialPreviewPoseState
     std::optional<GASpatialPoseProgress> latest;
     std::optional<GASpatialPoseReport> report;
     std::size_t inputOperations = 0;
+    std::optional<GAGeometryInputPrecision> sourcePrecision;
 };
 
 // The owner submits immutable inputs and polls for published frames. Busy sessions reject new commands.

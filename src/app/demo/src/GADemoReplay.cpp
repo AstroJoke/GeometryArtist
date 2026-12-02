@@ -131,6 +131,7 @@ std::shared_ptr<const GADataObject> readMesh(std::istream& in, std::stop_token t
 }
 void validMotion(const GASpatialPreviewMotion& motion)
 {
+    require(!motion.sourcePrecision, "This replay format cannot encode operand import precision");
     const PoseSamplingPolicy defaults;
     const auto& sampling = motion.policy.sampling;
     require(sampling.maximumTranslationStep == defaults.maximumTranslationStep &&
