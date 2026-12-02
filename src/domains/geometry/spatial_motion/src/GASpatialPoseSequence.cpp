@@ -32,8 +32,9 @@ void validateSequence(const GASpatialGeometry& source, const FrameTransformSnaps
 } // namespace
 GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId sourceFrame,
                                              FrameTransformSnapshot parentToScene, std::span<const RigidPose> waypoints,
-                                             GASpatialPoseSequencePolicy policy)
-    : source_(std::move(source))
+                                             GASpatialPoseSequencePolicy policy, PoseInputPrecision precision)
+    : precision_(precision)
+    , source_(std::move(source))
     , sourceFrame_(sourceFrame)
     , parentToScene_(std::move(parentToScene))
 {
@@ -66,8 +67,9 @@ GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId s
 GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId sourceFrame,
                                              FrameTransformSnapshot parentToScene,
                                              std::span<const GASpatialPoseOperation> operations,
-                                             std::size_t maximumSamples)
-    : source_(std::move(source))
+                                             std::size_t maximumSamples, PoseInputPrecision precision)
+    : precision_(precision)
+    , source_(std::move(source))
     , sourceFrame_(sourceFrame)
     , parentToScene_(std::move(parentToScene))
 {
@@ -93,8 +95,9 @@ GASpatialMotionRequest GASpatialPoseSequence::request(std::size_t index) const
     result.source = source_;
     result.localToScene = parentToScene_;
     result.localToScene.from = sourceFrame_;
-    result.localToScene.steps.insert(result.localToScene.steps.begin(), {op.pose, false, {}});
+    result.localToScene.steps.insert(result.localToScene.steps.begin(), {op.pose, false, precision_});
     result.operation = op.operation;
     result.translation = op.translation;
+    result.translationDenominator = precision_.translationDenominator;
     return result;
 }

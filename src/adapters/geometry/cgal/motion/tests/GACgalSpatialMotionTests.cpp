@@ -76,6 +76,13 @@ void placementAndBounds()
     auto sweep = arbitrary.prepare();
     require(sweep.status == GAGeometryStatus::Success && arbitrary.bounds()->contains(*sweep.geometry->bounds()),
             "Rotated translation escaped enclosure");
+    request.localToScene.steps = {{{{0.875, 0, 0}, {0, 0, 0.6, 0.8}}, false, {4, 1}}};
+    request.translation = {0.375, 0, 0};
+    request.translationDenominator = 4;
+    GASpatialMotionPreparation precise(backend, request);
+    sweep = precise.prepare();
+    require(sweep.status == GAGeometryStatus::Success && precise.bounds()->max[0] == 1.5 &&
+                precise.bounds()->contains(*sweep.geometry->bounds()), "Culling used an unrounded displacement");
 }
 void outputFrame()
 {
@@ -140,6 +147,18 @@ void sweepInSession()
         rejected = true;
     }
     require(rejected, "Backend silently ignored an unsupported output frame");
+    unsupported.outputFromScene.steps.clear();
+    unsupported.localToScene.steps.push_back({{}, false, {0, 4}});
+    rejected = false;
+    try
+    {
+        GASpatialMotionPreparation preparation(motion, unsupported);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Backend silently ignored quaternion precision");
     GASpatialBooleanSession session(geometry, {{8}, 2});
     const auto id = session.insert(shape(*geometry, 0, 3));
     GASpatialMotionRequest request;

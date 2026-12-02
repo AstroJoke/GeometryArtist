@@ -1,5 +1,6 @@
 #include "GASpatialMotionPreparation.h"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -13,6 +14,16 @@ GASpatialMotionPreparation::GASpatialMotionPreparation(std::shared_ptr<const IGA
         throw std::invalid_argument("Missing motion backend or geometry");
     if (!request_.outputFromScene.steps.empty() && !backend_->supportsOutputFrame())
         throw std::invalid_argument("Motion backend does not support an output coordinate frame");
+    const auto usesPrecision = [](const ga::coordinates::FrameTransformSnapshot& path)
+    {
+        return std::any_of(path.steps.begin(), path.steps.end(), [](const auto& step)
+        {
+            return step.precision != ga::coordinates::PoseInputPrecision{};
+        });
+    };
+    if (!backend_->supportsInputPrecision() &&
+        (request_.translationDenominator || usesPrecision(request_.localToScene) || usesPrecision(request_.outputFromScene)))
+        throw std::invalid_argument("Motion backend cannot honor input precision");
     const auto& t = request_.translation;
     if (!std::isfinite(t.x) || !std::isfinite(t.y) || !std::isfinite(t.z))
         throw std::invalid_argument("Motion displacement must be finite");

@@ -296,6 +296,72 @@ void operandImportPrecision()
     require(frame.meshes.at(0).geometry == model.frame().meshes.at(0).geometry &&
                 retained && retained->request().source == publishedSource, "Failed import changed the stock or tool");
 }
+void poseInputPrecision()
+{
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession preview(geometry, {}, {}, motion, {true});
+    const auto settle = [&]
+    {
+        while (preview.pending())
+        {
+            preview.poll();
+            preview.wait();
+        }
+    };
+    const ga::coordinates::PoseInputPrecision precision{4, 1};
+    const ga::coordinates::RigidPose start{{0.875, 0, 0}, {0, 0, 0.6, 0.8}};
+    auto end = start;
+    end.translation.x = 1.375;
+    for (bool sweep : {false, true})
+    {
+        require(preview.load(cube(0, 2)), "Load stock for pose precision");
+        settle();
+        GASpatialPreviewMotion request;
+        request.posePrecision = precision;
+        // The parent edge keeps its own precision while the sampled tool edge uses the request grid.
+        request.parentToScene.steps.push_back({{{0.0625, 0, 0}, {}}, false, {}});
+        if (sweep)
+        {
+            request.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+            request.operations = {{start, GASpatialMotionOperation::ConvexTranslation, {0.375, 0, 0}}};
+        }
+        else
+        {
+            request.waypoints = {start, end};
+            request.policy.sampling.maximumTranslationStep = 0.5;
+        }
+        require(preview.runPoses(cube(0, 1), request), "Submit precise pose cut");
+        request.posePrecision = {};
+        settle();
+        const auto state = preview.poseState();
+        require(state.status == GASpatialPreviewPoseStatus::Completed && state.posePrecision == precision &&
+                    state.published == (sweep ? 1u : 2u), "Pose precision lost during execution");
+        // The quaternion rounds to (0,0,1,1), a 90-degree rotation about Z.
+        require(std::abs(signedVolume(*preview.captureMesh().build()) - 6.5) < VolumeTolerance,
+                "Incorrect stock volume after quantized motion");
+        const auto tool = preview.captureOperand();
+        require(tool.has_value(), "Missing published operand");
+        const auto placed = tool->prepare(*motion);
+        require(placed.status == GAGeometryStatus::Success && placed.geometry, "Invalid published endpoint");
+        const auto bounds = placed.geometry->bounds();
+        require(bounds && bounds->min[0] == 0.5625 && bounds->max[0] == 1.5625 &&
+                    bounds->min[1] == 0 && bounds->max[1] == 1, "Published tool lost rotation or translation precision");
+        const auto overlay = preview.operandDisplay();
+        require(overlay && overlay->model.elements[12] == 1.5625f && std::abs(overlay->model.elements[0]) < 1e-6 &&
+                    std::abs(overlay->model.elements[1] - 1) < 1e-6, "Wireframe disagrees with cut endpoint");
+    }
+    const auto frame = preview.frame();
+    GASpatialPreviewMotion invalid;
+    invalid.posePrecision = precision;
+    invalid.waypoints = {{{1e18, 0, 0}, {}}};
+    require(preview.runPoses(cube(0, 1), invalid), "Submit unrepresentable pose");
+    settle();
+    require(preview.poseState().status == GASpatialPreviewPoseStatus::Failed && preview.poseState().published == 0 &&
+                preview.frame().meshes.at(0).geometry == frame.meshes.at(0).geometry,
+            "Invalid quantized translation published a cut");
+}
+
 void posePreview()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -1023,6 +1089,7 @@ int main()
         solidExportPreparation();
         stockImportPrecision();
         operandImportPrecision();
+        poseInputPrecision();
         posePreview();
         mixedPreview();
         nonCuttingPlacement();

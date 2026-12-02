@@ -65,7 +65,7 @@ public:
         if (sample)
         {
             const auto request = job.sequence->request(*sample);
-            positionedOperand.emplace(request.source, request.localToScene, request.translation);
+            positionedOperand.emplace(request.source, request.localToScene, request.translation, request.translationDenominator);
         }
         else if (job.placement)
             positionedOperand = job.placement;
@@ -341,6 +341,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
     const bool poseRequest = motion.has_value();
     const auto waypointCount = motion ? motion->waypoints.size() : 0;
     const auto operationCount = motion ? motion->operations.size() : 0;
+    const auto posePrecision = motion ? motion->posePrecision : ga::coordinates::PoseInputPrecision{};
     const auto sampling = motion ? std::optional(motion->policy) : std::nullopt;
     auto job = std::make_shared<ImportJob>();
     job->replacement = replace ? StockReplacement::Load : StockReplacement::None;
@@ -364,11 +365,11 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         if (explicitOperations)
             job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
                                                                     motion->parentToScene, motion->operations,
-                                                                    motion->policy.maximumSamples);
+                                                                    motion->policy.maximumSamples, motion->posePrecision);
         else if (motion)
             job->sequence = std::make_shared<GASpatialPoseSequence>(job->result.geometry, motion->sourceFrame,
                                                                     motion->parentToScene, motion->waypoints,
-                                                                    motion->policy);
+                                                                    motion->policy, motion->posePrecision);
         if (!motion && !job->outputFromScene.steps.empty())
         {
             GASpatialMotionRequest request;
@@ -402,6 +403,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         impl_->poseState = {};
         impl_->poseState.accepted = ga::session::StepClock::now();
         impl_->poseState.sourcePrecision = precision;
+        impl_->poseState.posePrecision = posePrecision;
         impl_->poseState.sampling = sampling;
         impl_->poseState.waypoints = waypointCount;
         impl_->poseState.inputOperations = operationCount;

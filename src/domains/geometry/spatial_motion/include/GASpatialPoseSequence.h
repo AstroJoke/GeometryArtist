@@ -34,10 +34,11 @@ public:
     GASpatialPoseSequence(GASpatialGeometry source, ga::coordinates::FrameId sourceFrame,
                           ga::coordinates::FrameTransformSnapshot parentToScene,
                           std::span<const ga::coordinates::RigidPose> waypoints,
-                          GASpatialPoseSequencePolicy policy = {});
+                          GASpatialPoseSequencePolicy policy = {}, ga::coordinates::PoseInputPrecision precision = {});
     GASpatialPoseSequence(GASpatialGeometry source, ga::coordinates::FrameId sourceFrame,
                           ga::coordinates::FrameTransformSnapshot parentToScene,
-                          std::span<const GASpatialPoseOperation> operations, std::size_t maximumSamples);
+                          std::span<const GASpatialPoseOperation> operations, std::size_t maximumSamples,
+                          ga::coordinates::PoseInputPrecision precision = {});
     GASpatialPoseSequence(const GASpatialPoseSequence&) = default;
     GASpatialPoseSequence& operator=(const GASpatialPoseSequence&) = delete;
     std::size_t size() const noexcept
@@ -55,6 +56,7 @@ public:
     GASpatialMotionRequest request(std::size_t index) const;
 
 private:
+    ga::coordinates::PoseInputPrecision precision_;
     GASpatialGeometry source_;
     ga::coordinates::FrameId sourceFrame_;
     ga::coordinates::FrameTransformSnapshot parentToScene_;
