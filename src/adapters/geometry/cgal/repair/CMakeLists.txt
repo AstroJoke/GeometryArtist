@@ -1,5 +1,5 @@
 include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
-add_library(gaCgalMeshRepair STATIC ${GA_MESH_REPAIR_HEADERS} ${GA_MESH_REPAIR_SOURCES})
+add_library(gaCgalMeshRepair STATIC ${GA_MESH_REPAIR_HEADERS} ${GA_MESH_REPAIR_PRIVATE_HEADERS} ${GA_MESH_REPAIR_SOURCES})
 add_library(GeometryArtist::CgalMeshRepair ALIAS gaCgalMeshRepair)
 target_include_directories(gaCgalMeshRepair PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(gaCgalMeshRepair PUBLIC GeometryArtist::GeometryContracts PRIVATE GeometryArtist::CgalGeometry CGAL::CGAL)

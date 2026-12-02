@@ -27,6 +27,11 @@ void solidExportPreparation()
 {
     GACgalSpatialGeometryAdapter backend;
     GACgalMeshInputRepairer repairer;
+    GAMeshInputRepairOptions options;
+    options.repairSelfIntersections = true;
+    const auto rebuilt = gaPrepareSpatialSolidExport(penetratedCube(), backend, &repairer, options);
+    require(rebuilt.mesh && rebuilt.repair && rebuilt.repair->selfIntersectionIterations > 0,
+            "Repaired export did not reconstruct the intersecting surface");
     const auto plain = gaPrepareSpatialSolidExport(cube(), backend);
     require(plain.mesh && !plain.repair, "Strict export silently repaired input");
     auto source = cube();

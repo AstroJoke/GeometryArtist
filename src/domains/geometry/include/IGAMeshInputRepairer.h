@@ -21,6 +21,11 @@ struct GAMeshInputRepairOptions
     // Explicit topology policies; never infer permission from a failed import/export.
     bool splitNonManifoldVertices = false;
     bool stitchBorders = false;
+    // Reconstructing intersecting patches can change the shape.
+    static constexpr std::size_t DefaultSelfIntersectionIterations = 7;
+    static constexpr std::size_t MaximumSelfIntersectionIterations = 64;
+    bool repairSelfIntersections = false;
+    std::size_t maximumSelfIntersectionIterations = DefaultSelfIntersectionIterations;
 };
 struct GAMeshInputRepairReport
 {
@@ -30,6 +35,11 @@ struct GAMeshInputRepairReport
     std::size_t planarInputTriangles = 0, planarOutputTriangles = 0;
     bool planarRemeshed = false;
     std::size_t splitVertices = 0, stitchedBorderPairs = 0;
+    bool selfIntersectionRepairAttempted = false;
+    // Algorithm return value only; overall success still requires strict output validation.
+    bool selfIntersectionAlgorithmSucceeded = false;
+    std::size_t selfIntersectionIterations = 0;
+    std::size_t selfIntersectionInputTriangles = 0, selfIntersectionOutputTriangles = 0;
 };
 struct GAMeshInputRepairResult
 {

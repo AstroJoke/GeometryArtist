@@ -37,6 +37,16 @@ std::optional<GAMeshInputRepairOptions> gaRequestMeshRepair(QWidget* parent, boo
                          options.splitNonManifoldVertices);
     auto* stitch = toggle("repairStitch", QObject::tr("Stitch exactly matching border edges"), options.stitchBorders);
     QObject::connect(orient, &QCheckBox::toggled, split, &QWidget::setEnabled);
+    auto* self =
+        toggle("repairSelfIntersections", QObject::tr("Repair self-intersections (may substantially change shape)"),
+               options.repairSelfIntersections);
+    auto* iterations = new QSpinBox(&dialog);
+    iterations->setObjectName("repairSelfIntersectionIterations");
+    iterations->setRange(1, static_cast<int>(GAMeshInputRepairOptions::MaximumSelfIntersectionIterations));
+    iterations->setValue(static_cast<int>(options.maximumSelfIntersectionIterations));
+    iterations->setEnabled(self->isChecked());
+    form.addRow(QObject::tr("Maximum self-intersection repair iterations"), iterations);
+    QObject::connect(self, &QCheckBox::toggled, iterations, &QWidget::setEnabled);
     auto* planar = toggle("repairPlanar", QObject::tr("Rebuild exactly coplanar patches (validate unchanged solid)"),
                           options.remeshPlanarPatches);
     auto* fill = toggle("repairFillHoles", QObject::tr("Fill boundary holes (adds geometry)"), options.fillHoles);
@@ -67,6 +77,8 @@ std::optional<GAMeshInputRepairOptions> gaRequestMeshRepair(QWidget* parent, boo
     options.orientSolid = orient->isChecked();
     options.splitNonManifoldVertices = orient->isChecked() && split->isChecked();
     options.stitchBorders = stitch->isChecked();
+    options.repairSelfIntersections = self->isChecked();
+    options.maximumSelfIntersectionIterations = iterations->value();
     options.fillHoles = fill->isChecked();
     options.remeshPlanarPatches = planar->isChecked();
     options.maximumHoleEdges = edges->value();

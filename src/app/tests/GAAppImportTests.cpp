@@ -2,6 +2,7 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include "GACgalGeometryTestMeshes.h"
 #include "IGAMeshInputRepairer.h"
 #include "GAHelicalMeshSession.h"
 #include <QLabel>
@@ -381,6 +382,18 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
           "Plugin-free generated mesh unavailable");
     finishPreview(independent);
 }
+bool setSelfIntersectionLimit(QDialog& dialog, int limit)
+{
+    auto* toggle = dialog.findChild<QCheckBox*>("repairSelfIntersections");
+    auto* iterations = dialog.findChild<QSpinBox*>("repairSelfIntersectionIterations");
+    if (!toggle || !iterations || toggle->isChecked() || iterations->isEnabled() ||
+        iterations->value() != GAMeshInputRepairOptions::DefaultSelfIntersectionIterations ||
+        iterations->minimum() != 1 || iterations->maximum() != GAMeshInputRepairOptions::MaximumSelfIntersectionIterations)
+        return false;
+    toggle->setChecked(true);
+    iterations->setValue(limit);
+    return iterations->isEnabled() && iterations->value() == limit;
+}
 void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output,
                      bool requestRepair = false)
 {
@@ -413,7 +426,7 @@ void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName
                 return;
             auto* planar = dialog->findChild<QCheckBox*>("repairPlanar");
             auto* stitch = dialog->findChild<QCheckBox*>("repairStitch");
-            if (!planar || !stitch || planar->isChecked() || stitch->isChecked())
+            if (!planar || !stitch || planar->isChecked() || stitch->isChecked() || !setSelfIntersectionLimit(*dialog, 3))
             {
                 dialog->reject();
                 return;
@@ -611,6 +624,49 @@ void checkRepairEntry(const QString& plugin, const QString& root)
     window.findChild<QAction*>("actionReset")->trigger();
     finishPreview(window);
     check(window.artifactCount() == 3 && window.dataObjectCount() == 3, "Cancelled repair published data");
+}
+void checkSelfIntersectionRepair(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Self-intersection fixture plugin");
+    const auto path = root + "/folded-cube.off";
+    const auto source = ga::cgal_test::penetratedCube();
+    const auto view = source->view();
+    std::ostringstream off;
+    off << "OFF\n" << view.vertexCount << ' ' << view.indexCount / 3 << " 0\n";
+    for (std::size_t i = 0; i < view.vertexCount; ++i)
+        off << view.positions[3 * i] << ' ' << view.positions[3 * i + 1] << ' ' << view.positions[3 * i + 2] << '\n';
+    for (std::size_t i = 0; i < view.indexCount; i += 3)
+        off << "3 " << view.indices[i] << ' ' << view.indices[i + 1] << ' ' << view.indices[i + 2] << '\n';
+    fixture(path, QByteArray::fromStdString(off.str()));
+    check(window.importFile(path).status == GAFileStatus::Success, "Import folded mesh");
+    check(window.repairSelectedMesh({}), "Submit default repair");
+    finishPreview(window);
+    check(!window.meshRepairError().isEmpty() && window.artifactCount() == 1, "Default repair rebuilt the surface");
+    auto* action = window.findChild<QAction*>("actionRepairSelectedMesh");
+    check(action, "Repair action missing");
+    for (int limit : {1, static_cast<int>(GAMeshInputRepairOptions::DefaultSelfIntersectionIterations)})
+    {
+        bool selected = false;
+        QTimer::singleShot(0, &window, [&]
+        {
+            if (auto* dialog = window.findChild<QDialog*>("meshRepairDialog"))
+            {
+                selected = setSelfIntersectionLimit(*dialog, limit);
+                dialog->accept();
+            }
+        });
+        action->trigger();
+        check(selected && window.spatialPreviewPending(), "Repair iteration control unavailable");
+        finishPreview(window);
+        if (limit == 1)
+            check(!window.meshRepairError().isEmpty() && window.artifactCount() == 1 && window.dataObjectCount() == 1,
+                  "Exhausted repair published a partial mesh");
+    }
+    check(window.meshRepairError().isEmpty() && window.artifactCount() == 2 && window.previewSelectedMesh(),
+          "Explicit self-intersection repair did not publish a separate mesh");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Repaired surface could not be previewed as a solid");
 }
 void checkRestoreStock(const QString& plugin, const QString& root)
 {
@@ -846,6 +902,14 @@ void checkMeshExport(const QString& plugin, const QString& root)
     finishPreview(window);
     check(window.spatialMeshExportError().contains("budget") && window.displayedMeshCount() == 7 &&
               exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes, "Repair ignored export options");
+    exported.close();
+    GAMeshInputRepairOptions invalidIterations;
+    invalidIterations.repairSelfIntersections = true;
+    invalidIterations.maximumSelfIntersectionIterations = 0;
+    check(window.exportRepairedSpatialMesh(output, invalidIterations), "Submit export with invalid iteration limit");
+    finishPreview(window);
+    check(window.spatialMeshExportError().contains("iteration") && exported.open(QIODevice::ReadOnly) &&
+              exported.readAll() == bytes, "Repaired export ignored the self-intersection iteration limit");
     exported.close();
     check(window.exportSpatialMesh(root + "/missing/result.off"), "Async write failure not accepted");
     finishPreview(window);
@@ -1597,6 +1661,7 @@ int main(int argc, char* argv[])
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
             checkPositionedExport(QString::fromUtf8(argv[1]), temporary.path());
             checkRepairEntry(QString::fromUtf8(argv[1]), temporary.path());
+            checkSelfIntersectionRepair(QString::fromUtf8(argv[1]), temporary.path());
             checkRestoreStock(QString::fromUtf8(argv[1]), temporary.path());
             checkStockPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());

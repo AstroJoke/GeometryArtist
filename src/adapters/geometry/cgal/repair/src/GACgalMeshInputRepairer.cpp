@@ -1,6 +1,7 @@
 #include "GACgalMeshInputRepairer.h"
 
 #include "GACgalGeometryAdapter.h"
+#include "GACgalMeshRepairInternal.h"
 
 #include <CGAL/Exact_predicates_exact_constructions_kernel.h>
 #include <CGAL/Nef_polyhedron_3.h>
@@ -28,8 +29,8 @@
 
 namespace
 {
-using Kernel = CGAL::Exact_predicates_exact_constructions_kernel;
-using Mesh = CGAL::Surface_mesh<Kernel::Point_3>;
+using ga::cgal_repair::Kernel;
+using ga::cgal_repair::Mesh;
 namespace PMP = CGAL::Polygon_mesh_processing;
 // Avoid importing deprecated wrappers alongside the newer remeshing header.
 #if __has_include(<CGAL/boost/graph/border.h>)
@@ -61,6 +62,10 @@ GAMeshInputRepairResult GACgalMeshInputRepairer::repair(const GADataObject& inpu
                 "Input exceeds repair budget");
         require(!options.fillHoles || (options.maximumHoleEdges >= Corners && options.maximumHoles > 0),
                 "Invalid hole-filling budget");
+        require(!options.repairSelfIntersections || (options.maximumSelfIntersectionIterations > 0 &&
+                                                     options.maximumSelfIntersectionIterations <=
+                                                         GAMeshInputRepairOptions::MaximumSelfIntersectionIterations),
+                "Invalid self-intersection iteration budget");
         std::vector<Kernel::Point_3> points;
         std::vector<std::size_t> remap(view.vertexCount);
         std::map<std::array<double, Corners>, std::size_t> unique;
@@ -137,7 +142,22 @@ GAMeshInputRepairResult GACgalMeshInputRepairer::repair(const GADataObject& inpu
             report.stitchedBorderPairs = PMP::stitch_borders(mesh);
         report.removedIsolatedVertices = PMP::remove_isolated_vertices(mesh);
         mesh.collect_garbage();
-        require(!PMP::does_self_intersect(mesh), "Mesh has self-intersections");
+        if (PMP::does_self_intersect(mesh))
+        {
+            require(options.repairSelfIntersections, "Mesh has self-intersections");
+            ga::cgal_repair::repairSelfIntersections(mesh, options, report);
+            require(report.selfIntersectionAlgorithmSucceeded,
+                    "Self-intersection repair could not resolve the surface");
+            require(!mesh.is_empty() && CGAL::is_valid_polygon_mesh(mesh) && CGAL::is_triangle_mesh(mesh),
+                    "Self-intersection repair left an invalid triangle surface");
+            require(mesh.number_of_vertices() <= options.maximumVertices &&
+                        mesh.number_of_vertices() <= (std::numeric_limits<std::uint32_t>::max)() &&
+                        mesh.number_of_faces() <= options.maximumTriangles,
+                    "Self-intersection output exceeds repair budget");
+            report.removedIsolatedVertices += PMP::remove_isolated_vertices(mesh);
+            mesh.collect_garbage();
+            require(!PMP::does_self_intersect(mesh), "Self-intersections remain after repair");
+        }
         std::vector<Mesh::Halfedge_index> boundaries;
         Border::extract_boundary_cycles(mesh, std::back_inserter(boundaries));
         require(boundaries.empty() || options.fillHoles, "Open boundaries remain; hole filling is disabled");

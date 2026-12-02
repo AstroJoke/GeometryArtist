@@ -86,10 +86,60 @@ void explicitTopologyRepair()
     options.orientSolid = false;
     require(!repairer.repair(*fan, options).mesh, "Split accepted without orientation");
 }
+void explicitSelfIntersectionRepair()
+{
+    GACgalMeshInputRepairer repairer;
+    GAMeshInputRepairOptions options;
+    const auto source = penetratedCube();
+    const auto view = source->view();
+    const std::vector<double> originalPoints(view.positions, view.positions + CoordinateCount * view.vertexCount);
+    const std::vector<std::uint32_t> originalIndices(view.indices, view.indices + view.indexCount);
+    const auto rejected = repairer.repair(*source);
+    require(!rejected.mesh && !rejected.report.selfIntersectionRepairAttempted,
+            "Default repair changed a self-intersecting surface");
+    options.repairSelfIntersections = true;
+    const auto fixed = repairer.repair(*source, options);
+    require(fixed.mesh && fixed.report.selfIntersectionRepairAttempted &&
+                fixed.report.selfIntersectionAlgorithmSucceeded && fixed.report.selfIntersectionIterations > 0 &&
+                fixed.report.selfIntersectionIterations <= options.maximumSelfIntersectionIterations,
+            "Explicit self-intersection repair failed");
+    require(fixed.report.selfIntersectionInputTriangles == source->indexCount() / TriangleCornerCount &&
+                fixed.report.selfIntersectionOutputTriangles == fixed.mesh->indexCount() / TriangleCornerCount,
+            "Self-intersection diagnostics lost patch counts");
+    // Ordinary repair invokes the same strict final importer and must accept the independent output.
+    require(bool(repairer.repair(*fixed.mesh).mesh), "Repaired output cannot pass strict import again");
+    require(std::equal(originalPoints.begin(), originalPoints.end(), source->view().positions) &&
+                std::equal(originalIndices.begin(), originalIndices.end(), source->view().indices),
+            "Self-intersection repair modified borrowed input");
+    const auto valid = cube();
+    const auto noOp = repairer.repair(*valid, options);
+    require(noOp.mesh && !noOp.report.selfIntersectionRepairAttempted && noOp.report.selfIntersectionIterations == 0 &&
+                noOp.mesh->indexCount() == valid->indexCount(),
+            "Self-intersection repair ran on a simple surface");
+    options.maximumSelfIntersectionIterations = 1;
+    const auto exhausted = repairer.repair(*source, options);
+    require(!exhausted.mesh && exhausted.report.selfIntersectionRepairAttempted &&
+                !exhausted.report.selfIntersectionAlgorithmSucceeded &&
+                exhausted.report.selfIntersectionIterations == 1,
+            "Iteration exhaustion published a partial surface");
+    options.maximumSelfIntersectionIterations = 0;
+    require(!repairer.repair(*source, options).mesh, "Zero self-intersection iteration budget accepted");
+    options.maximumSelfIntersectionIterations = GAMeshInputRepairOptions::MaximumSelfIntersectionIterations + 1;
+    require(!repairer.repair(*source, options).mesh, "Excessive self-intersection iteration budget accepted");
+    options.maximumSelfIntersectionIterations = GAMeshInputRepairOptions::DefaultSelfIntersectionIterations;
+    options.maximumTriangles = source->indexCount() / TriangleCornerCount;
+    const auto bounded = repairer.repair(*source, options);
+    require(!bounded.mesh && bounded.message == "Self-intersection output exceeds repair budget" &&
+                bounded.report.selfIntersectionRepairAttempted,
+            "Self-intersection patches bypassed output budget");
+    require(std::equal(originalPoints.begin(), originalPoints.end(), source->view().positions),
+            "Rejected repair changed source");
+}
 int main()
 {
     try
     {
+        explicitSelfIntersectionRepair();
         planarRemeshing();
         explicitTopologyRepair();
         GACgalMeshInputRepairer repairer;
