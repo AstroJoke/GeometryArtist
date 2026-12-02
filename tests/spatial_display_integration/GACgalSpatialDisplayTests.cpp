@@ -355,6 +355,27 @@ void nonCuttingPlacement()
     }
     require(headless.capturePositionedOperand() && !headless.operandDisplay(),
             "Native placement incorrectly depends on the optional wireframe");
+    const auto retained = *headless.capturePositionedOperand();
+    require(headless.load(cube(-1, 1)), "Replace scene before snapshot export");
+    while (headless.pending())
+    {
+        headless.poll();
+        headless.wait();
+    }
+    const auto exported = retained.buildExportMesh(*motion, *backend);
+    require(!headless.capturePositionedOperand() && exported->vertexCount() == 8 &&
+                std::abs(signedVolume(*exported) - 1) < VolumeTolerance,
+            "Held native operand did not survive scene replacement");
+    bool overBudget = false;
+    try
+    {
+        (void)retained.buildExportMesh(*motion, *backend, {.maximumVertices = 7});
+    }
+    catch (const std::length_error&)
+    {
+        overBudget = true;
+    }
+    require(overBudget, "Operand export ignored the mesh snapshot budget");
 }
 void positionedCut()
 {

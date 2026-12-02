@@ -8,7 +8,10 @@
 #include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <QCheckBox>
 #include <QComboBox>
@@ -376,6 +379,100 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
               independent.previewSelectedMesh(),
           "Plugin-free generated mesh unavailable");
     finishPreview(independent);
+}
+void checkPositionedExport(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Operand export plugin");
+    const auto output = root + QString::fromUtf8("/\u5200\u5177 positioned.off");
+    check(!window.exportPositionedOperand(output), "Export accepted without an operand");
+    const auto stock = root + "/operand-export-stock.off", source = root + "/operand-export-source.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(source, cubeOff(2, 3));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Load stock");
+    finishPreview(window);
+    check(window.importFile(source).status == GAFileStatus::Success, "Import export operand");
+    GASpatialPlacementSettings pose;
+    pose.translation = {-2, -2, -2};
+    check(window.placeSelectedOperand(pose), "Place cutter in stock");
+    finishPreview(window);
+    check(window.subtractPositionedOperand(), "Cut at previous pose");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Previous cut failed");
+
+    window.findChild<QListWidget*>("importedMeshList")->setCurrentRow(0);
+    window.findChild<QAction*>("actionShowSpatialOperand")->setChecked(false);
+    constexpr double X = 16'777'216.25;
+    pose.translation = {X, 10, -5};
+    pose.rotationRadians = std::numbers::pi / 2;
+    check(window.placeSelectedOperand(pose, true) && !window.exportPositionedOperand(output),
+          "Operand export accepted before repositioning finished");
+    finishPreview(window);
+    const auto camera = window.spatialCameraMatrix();
+    const auto bodies = window.displayedMeshCount();
+    auto* action = window.findChild<QAction*>("actionExportPositionedOperand");
+    auto* menu = window.findChild<QMenu*>("menuFile");
+    check(action && menu && menu->actions().contains(action), "File menu operand export entry missing");
+    bool selected = false;
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        if (dialog->acceptMode() != QFileDialog::AcceptSave || dialog->defaultSuffix() != "off" ||
+            !dialog->selectedNameFilter().contains("*.off"))
+        {
+            dialog->reject();
+            return;
+        }
+        dialog->selectFile(output.chopped(4));
+        selected = QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    });
+    action->trigger();
+    check(selected && window.spatialPreviewPending() && !window.subtractPositionedOperand(),
+          "Operand file dialog or background export failed");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
+              window.displayedMeshCount() == bodies && window.artifactCount() == 2 && window.dataObjectCount() == 2,
+          "Export changed the preview or live document");
+    QFile file(output);
+    check(file.open(QIODevice::ReadOnly), "Positioned OFF file missing");
+    const auto bytes = file.readAll();
+    file.close();
+    std::istringstream off(bytes.toStdString());
+    std::string magic;
+    unsigned vertices, faces, edges;
+    check((off >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices == 8 && faces == 12,
+          "Wrong positioned OFF mesh");
+    unsigned corners = 0;
+    for (unsigned i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check(bool(off >> x >> y >> z), "Missing operand vertex");
+        const auto side = [](double value, double low)
+        {
+            if (std::abs(value - low) < 1e-7)
+                return 0;
+            if (std::abs(value - (low + 1)) < 1e-7)
+                return 1;
+            throw std::runtime_error("OFF vertex does not match current native pose");
+        };
+        const auto corner = side(x, X - 3) + 2 * side(y, 12) + 4 * side(z, -3);
+        corners |= 1u << corner;
+    }
+    check(corners == 0xff, "Positioned OFF lost cube corners");
+    check(!window.exportPositionedOperand(output + ".obj"), "Unsupported operand suffix accepted");
+
+    pose.translation = {1e20, 0, 0};
+    pose.rotationRadians = 0;
+    check(window.placeSelectedOperand(pose, true), "Collapsed export fixture");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.exportPositionedOperand(output), "Precision failure fixture");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly) && file.readAll() == bytes,
+          "Collapsed OFF coordinates replaced the previous export");
 }
 void checkMeshExport(const QString& plugin, const QString& root)
 {
@@ -1180,6 +1277,7 @@ int main(int argc, char* argv[])
 #ifdef GA_APP_SPATIAL_PREVIEW
             checkNonCuttingPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
+            checkPositionedExport(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
 #endif
             // Repeat construction/import/destruction to exercise plugin ownership order.

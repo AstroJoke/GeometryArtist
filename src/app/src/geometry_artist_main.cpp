@@ -223,13 +223,14 @@ void geomart::GeometryArtistMain::treatGUI()
             },
             Qt::QueuedConnection);
     };
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
-        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, wakeup,
-        std::make_shared<GACgalSpatialMotionAdapter>(), GASpatialPreviewDisplayPolicy{.prepareOperand = true});
+        geometry, GASpatialSessionPolicy{}, wakeup, motion, GASpatialPreviewDisplayPolicy{.prepareOperand = true});
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
     impl_->helical = std::make_unique<GAHelicalMeshSession>(std::make_shared<GACgalSpatialGeometryAdapter>(), wakeup);
-    impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup);
+    impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup, motion, geometry);
     impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, wakeup);
     impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview, std::move(wakeup));
@@ -325,6 +326,26 @@ void geomart::GeometryArtistMain::treatAction()
                 dialog.setDefaultSuffix("off");
                 if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
                     (void)exportSpatialMesh(dialog.selectedFiles().front());
+            });
+    auto* exportPositioned = new QAction(tr("Export positioned operand..."), this);
+    exportPositioned->setObjectName("actionExportPositionedOperand");
+    ui_->menuFile->addAction(exportPositioned);
+    connect(exportPositioned, &QAction::triggered, this,
+            [this]
+            {
+                if (!impl_->ready || spatialPreviewPending())
+                    return;
+                if (!impl_->preview->capturePositionedOperand())
+                {
+                    statusBar()->showMessage(tr("No positioned operand is available."));
+                    return;
+                }
+                QFileDialog dialog(this, tr("Export operand at current pose"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilter(tr("OFF mesh (*.off)"));
+                dialog.setDefaultSuffix("off");
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportPositionedOperand(dialog.selectedFiles().front());
             });
     auto* demoReport = new QAction(tr("Export last demo report..."), this);
     demoReport->setObjectName("actionExportDemoReport");
@@ -860,8 +881,8 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             impl_->meshExport->poll();
             if (!impl_->meshExport->pending())
                 statusBar()->showMessage(impl_->meshExport->error().isEmpty()
-                                             ? tr("Result mesh exported.")
-                                             : tr("Result export failed: %1").arg(impl_->meshExport->error()));
+                                             ? tr("Mesh exported.")
+                                             : tr("Mesh export failed: %1").arg(impl_->meshExport->error()));
             return;
         }
         if (impl_->helical->pending())
@@ -1059,6 +1080,25 @@ bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
         statusBar()->showMessage(QString::fromUtf8(e.what()));
         return false;
     }
+}
+
+bool geomart::GeometryArtistMain::exportPositionedOperand(const QString& path)
+{
+    if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
+        return false;
+    auto snapshot = impl_->preview->capturePositionedOperand();
+    if (!snapshot)
+    {
+        statusBar()->showMessage(tr("No positioned operand is available."));
+        return false;
+    }
+    if (!impl_->meshExport->startOperand(std::move(*snapshot), path))
+    {
+        statusBar()->showMessage(impl_->meshExport->error());
+        return false;
+    }
+    statusBar()->showMessage(tr("Exporting operand at its current pose..."));
+    return true;
 }
 
 QString geomart::GeometryArtistMain::spatialMeshExportError() const

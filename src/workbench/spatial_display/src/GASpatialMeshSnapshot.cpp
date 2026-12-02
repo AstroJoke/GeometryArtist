@@ -25,6 +25,15 @@ GASpatialMeshSnapshot GASpatialMeshSnapshot::capture(const GASpatialBooleanSessi
     }
     return result;
 }
+GASpatialMeshSnapshot GASpatialMeshSnapshot::fromGeometry(GASpatialGeometry geometry)
+{
+    if (!geometry)
+        throw std::invalid_argument("Mesh snapshot requires native geometry");
+    GASpatialMeshSnapshot result;
+    result.bodies_.push_back(std::move(geometry));
+    return result;
+}
+
 std::unique_ptr<GAMeshDataObject> GASpatialMeshSnapshot::build(GASpatialMeshSnapshotPolicy policy) const
 {
     std::vector<double> points;

@@ -18,6 +18,7 @@ class GASpatialMeshSnapshot
 {
 public:
     static GASpatialMeshSnapshot capture(const GASpatialBooleanSession& scene);
+    static GASpatialMeshSnapshot fromGeometry(GASpatialGeometry geometry);
     [[nodiscard]] std::unique_ptr<GAMeshDataObject> build(GASpatialMeshSnapshotPolicy policy = {}) const;
     [[nodiscard]] std::uint64_t revision() const noexcept
     {
