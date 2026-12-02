@@ -38,6 +38,10 @@
 #include <QFormLayout>
 #include <QSpinBox>
 #include <QSaveFile>
+#include <QSplitter>
+#include <QToolBar>
+#include <QToolButton>
+#include <QVBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -159,6 +163,7 @@ public:
     GAOrbitCamera camera;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
+    QAction* panTool = nullptr;
     bool panDrag = false;
     bool fitNextPublication = false;
     QProgressBar* poseProgress = nullptr;
@@ -208,31 +213,45 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 void geomart::GeometryArtistMain::treatGUI()
 {
 #ifdef GA_APP_MESH_IMPORT
-#ifdef GA_APP_SPATIAL_PREVIEW
-    auto* note = new QLabel(tr("Open meshes, select a closed solid, then choose File → Preview selected solid."), this);
-#else
-    auto* note =
-        new QLabel(tr("Imported meshes are stored in the workbench. Spatial preview is disabled in this build."), this);
-#endif
-    note->setWordWrap(true);
-    ui_->verticalLayout->addWidget(note);
     impl_->importedMeshes = new QListWidget(this);
     impl_->importedMeshes->setObjectName("importedMeshList");
+#ifndef GA_APP_SPATIAL_PREVIEW
+    auto* note =
+        new QLabel(tr("Imported meshes are stored in the workbench. Spatial preview is disabled in this build."), this);
+    note->setWordWrap(true);
+    ui_->verticalLayout->addWidget(note);
     ui_->verticalLayout->addWidget(impl_->importedMeshes);
 #endif
+#endif
 #ifdef GA_APP_SPATIAL_PREVIEW
-    constexpr int ImportListMaximumHeight = 140;
+    constexpr int SidebarWidth = 192;
     constexpr int ViewportMinimumHeight = 280;
-    impl_->importedMeshes->setMaximumHeight(ImportListMaximumHeight);
+    auto* workspace = new QSplitter(Qt::Horizontal, this);
+    workspace->setObjectName("spatialWorkspace");
+    workspace->setChildrenCollapsible(false);
+    auto* sidebar = new QWidget(workspace);
+    auto* panel = new QVBoxLayout(sidebar);
+    panel->addWidget(new QLabel(tr("Workflow"), sidebar));
+    panel->addWidget(new QLabel(tr("Input Meshes"), sidebar));
+    panel->addWidget(impl_->importedMeshes, 1);
+    auto* previewStock = new QToolButton(sidebar);
+    previewStock->setDefaultAction(ui_->actionChangeTarget);
+    panel->addWidget(previewStock);
+    workspace->addWidget(sidebar);
+    workspace->addWidget(impl_->viewport);
+    workspace->setStretchFactor(0, 0);
+    workspace->setStretchFactor(1, 1);
+    workspace->setSizes({SidebarWidth, width() - SidebarWidth});
+    ui_->verticalLayout_2->setContentsMargins(0, 0, 0, 0);
+    ui_->verticalLayout->addWidget(workspace);
     impl_->viewport->setObjectName("spatialPreviewViewport");
     impl_->viewport->setMinimumHeight(ViewportMinimumHeight);
     impl_->viewport->setFocusPolicy(Qt::StrongFocus);
     impl_->viewport->installEventFilter(this);
-    impl_->viewport->setToolTip(tr("Drag to orbit, Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
+    impl_->viewport->setToolTip(tr("Drag with the selected camera tool. Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
     ga::render::MeshBatchPolicy batching;
     batching.enabled = true;
     impl_->viewport->setBatchPolicy(batching);
-    ui_->verticalLayout->addWidget(impl_->viewport, 1);
     const auto closing = impl_->closing, posted = impl_->posted;
     // Workers only post events; flags and receiver outlive join, with no worker reads of GUI/Impl state.
     auto wakeup = [this, closing, posted]
@@ -704,7 +723,7 @@ void geomart::GeometryArtistMain::treatAction()
                 if (ok)
                     (void)runSphereDemo(static_cast<unsigned>(level), static_cast<unsigned>(depth));
             });
-    auto* fit = new QAction(tr("Fit preview"), impl_->viewport);
+    auto* fit = new QAction(tr("Fit All"), impl_->viewport);
     fit->setObjectName("actionFitSpatialPreview");
     fit->setShortcut(QKeySequence(Qt::Key_F));
     fit->setShortcutContext(Qt::WidgetWithChildrenShortcut);
@@ -715,6 +734,30 @@ void geomart::GeometryArtistMain::treatAction()
             {
                 (void)applySpatialViewCommand({GAViewCommandType::FitAll});
             });
+    auto* toolbar = addToolBar(tr("Geometry"));
+    toolbar->setObjectName("geometryToolBar");
+    toolbar->setMovable(false);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    toolbar->setStyleSheet(QStringLiteral(
+        "QToolBar { spacing: 3px; padding: 1px; }"
+        "QToolButton:checked { color: #ffae70; background: #403126; border-radius: 3px; }"));
+    toolbar->addAction(ui_->actionopen_file);
+    toolbar->addSeparator();
+    auto* cameraTools = new QActionGroup(toolbar);
+    auto* orbit = toolbar->addAction(tr("Orbit"));
+    orbit->setObjectName("actionOrbitTool");
+    impl_->panTool = toolbar->addAction(tr("Pan"));
+    impl_->panTool->setObjectName("actionPanTool");
+    for (auto* tool : {orbit, impl_->panTool})
+    {
+        tool->setCheckable(true);
+        cameraTools->addAction(tool);
+    }
+    orbit->setChecked(true);
+    toolbar->addAction(fit);
+    toolbar->addSeparator();
+    toolbar->addAction(tr("Zoom Out"), this, [this] { (void)applySpatialViewCommand({GAViewCommandType::Zoom, 0, 0, -1}); });
+    toolbar->addAction(tr("Zoom In"), this, [this] { (void)applySpatialViewCommand({GAViewCommandType::Zoom, 0, 0, 1}); });
     connect(ui_->actionChangeTarget, &QAction::triggered, this, [this] { (void)previewSelectedMesh(); });
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
@@ -1755,7 +1798,8 @@ bool geomart::GeometryArtistMain::eventFilter(QObject* watched, QEvent* event)
             impl_->viewport->setFocus(Qt::MouseFocusReason);
             impl_->dragButton = mouse->button();
             impl_->dragPosition = mouse->position();
-            impl_->panDrag = mouse->button() == Qt::MiddleButton || mouse->modifiers().testFlag(Qt::ShiftModifier);
+            impl_->panDrag = impl_->panTool->isChecked() || mouse->button() == Qt::MiddleButton ||
+                             mouse->modifiers().testFlag(Qt::ShiftModifier);
             return true;
         }
         case QEvent::MouseMove:

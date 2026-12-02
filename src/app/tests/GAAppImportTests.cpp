@@ -2,6 +2,8 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include <QSplitter>
+#include <QToolBar>
 #include "GACgalGeometryTestMeshes.h"
 #include "IGAMeshInputRepairer.h"
 #include "GAHelicalMeshSession.h"
@@ -1378,6 +1380,13 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
 #ifdef GA_APP_SPATIAL_PREVIEW
     auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
     check(viewport, "RHI viewport missing");
+    auto* workspace = window.findChild<QSplitter*>("spatialWorkspace");
+    auto* toolbar = window.findChild<QToolBar*>("geometryToolBar");
+    auto* open = window.findChild<QAction*>("actionopen_file");
+    check(workspace && workspace->orientation() == Qt::Horizontal && workspace->count() == 2 &&
+              workspace->widget(0)->isAncestorOf(list) && workspace->widget(1) == viewport,
+          "Expected geometry inputs beside the live viewport");
+    check(toolbar && toolbar->actions().contains(open), "Toolbar lost the mesh import action");
     const auto stock = root + "/stock.off", cutter = root + "/cutter.off";
     fixture(stock, cubeOff(0, 2));
     fixture(cutter, cubeOff(-1, 1));
@@ -1435,6 +1444,16 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(fitAction && fitAction->shortcutContext() == Qt::WidgetWithChildrenShortcut, "Missing scoped fit shortcut");
     fitAction->trigger();
     check(window.spatialCameraMatrix() == orbited, "Fit did not restore framing with the current orbit");
+    auto* panTool = window.findChild<QAction*>("actionPanTool");
+    auto* orbitTool = window.findChild<QAction*>("actionOrbitTool");
+    check(panTool && orbitTool && orbitTool->isChecked() && toolbar->actions().contains(fitAction),
+          "Missing camera tools or shared fit action");
+    panTool->trigger();
+    drag(Qt::LeftButton, Qt::NoModifier);
+    check(panTool->isChecked() && !orbitTool->isChecked() && window.spatialCameraMatrix() == panned,
+          "Pan tool did not match Shift-drag");
+    orbitTool->trigger();
+    fitAction->trigger();
     QApplication::sendEvent(viewport, &wheel);
     QKeyEvent fitKey(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier);
     QApplication::sendEvent(viewport, &fitKey);
