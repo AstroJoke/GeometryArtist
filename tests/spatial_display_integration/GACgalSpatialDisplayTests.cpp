@@ -1,4 +1,6 @@
 #include "GACgalGeometryTestMeshes.h"
+#include "GACgalMeshInputRepairer.h"
+#include "GASpatialSolidExportPreparation.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GASpatialBooleanSession.h"
@@ -6,6 +8,7 @@
 #include "GASpatialPreviewSession.h"
 #include "GASpatialPoseReportWriter.h"
 
+#include <algorithm>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -19,6 +22,70 @@ GASpatialGeometry box(const GACgalSpatialGeometryAdapter& backend, double lo, do
     auto result = backend.importGeometry(*cube(lo, hi));
     require(result.status == GAGeometryStatus::Success, "Import failed");
     return result.geometry;
+}
+void solidExportPreparation()
+{
+    GACgalSpatialGeometryAdapter backend;
+    GACgalMeshInputRepairer repairer;
+    GAMeshInputRepairOptions options;
+    options.repairSelfIntersections = true;
+    const auto rebuilt = gaPrepareSpatialSolidExport(penetratedCube(), backend, &repairer, options);
+    require(rebuilt.mesh && rebuilt.repair && rebuilt.repair->selfIntersectionIterations > 0,
+            "Repaired export did not reconstruct the intersecting surface");
+    const auto plain = gaPrepareSpatialSolidExport(cube(), backend);
+    require(plain.mesh && !plain.repair, "Strict export silently repaired input");
+    auto source = cube();
+    const auto view = source->view();
+    std::vector<double> points(view.positions, view.positions + view.vertexCount * CoordinateCount);
+    std::vector<std::uint32_t> triangles(view.indices, view.indices + view.indexCount);
+    triangles.insert(triangles.end(), {0, 0, 1});
+    bool rejected = false;
+    try
+    {
+        (void)gaPrepareSpatialSolidExport(mesh(points, triangles), backend);
+    }
+    catch (const std::runtime_error&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Strict export accepted a degenerate triangle");
+    auto cleaned = gaPrepareSpatialSolidExport(mesh(points, triangles), backend, &repairer);
+    require(cleaned.mesh && cleaned.repair && cleaned.repair->removedDegenerateTriangles == 1,
+            "Requested export cleanup missing");
+    auto original = backend.importGeometry(*source);
+    auto repaired = backend.importGeometry(*cleaned.mesh);
+    auto difference = backend.createWorker(original.geometry)->difference(repaired.geometry);
+    require(difference.status == GAGeometryStatus::Success && !difference.geometry->bounds(),
+            "Cleanup changed the fixture solid");
+    difference = backend.createWorker(repaired.geometry)->difference(original.geometry);
+    require(difference.status == GAGeometryStatus::Success && !difference.geometry->bounds(),
+            "Cleanup lost fixture volume");
+    GASpatialMotionRequest placed;
+    placed.source = original.geometry;
+    constexpr double UnrepresentableOffset = 1e20;
+    placed.localToScene.steps = {{{{UnrepresentableOffset, 0, 0}, {}}, false}};
+    auto moved = GACgalSpatialMotionAdapter().prepare(placed);
+    require(moved.status == GAGeometryStatus::Success, "Native placement failed");
+    for (bool repair : {false, true})
+    {
+        rejected = false;
+        try
+        {
+            (void)gaPrepareSpatialSolidExport(GASpatialMeshSnapshot::fromGeometry(moved.geometry).build(), backend,
+                                              repair ? &repairer : nullptr);
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        require(rejected, "Collapsed export was accepted as a valid solid");
+    }
+    placed.source = moved.geometry;
+    placed.localToScene.steps.front().inverted = true;
+    auto restored = GACgalSpatialMotionAdapter().prepare(placed);
+    difference = backend.createWorker(original.geometry)->difference(restored.geometry);
+    require(difference.status == GAGeometryStatus::Success && !difference.geometry->bounds(),
+            "Export failure damaged native source");
 }
 void drain(GASpatialBooleanSession& scene)
 {
@@ -130,6 +197,171 @@ void preview()
     require(model.frame().meshes.size() == 1 && model.bounds() && model.bounds()->min[0] == 3,
             "Replacement bounds or geometry missing");
 }
+void stockImportPrecision()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>(GAGeometryInputPrecision{2});
+    GASpatialPreviewSession preview(backend);
+    std::shared_ptr<const GADataObject> source = cube(-0.375, 0.6875);
+    const auto settle = [&]
+    {
+        while (preview.pending())
+        {
+            preview.poll();
+            preview.wait();
+        }
+    };
+    const auto checkBounds = [&](double low, double high)
+    {
+        const auto bounds = preview.bounds();
+        require(bounds && bounds->min[0] == low && bounds->max[0] == high, "Incorrect stock import precision");
+    };
+    GAGeometryInputPrecision precision{4};
+    require(preview.load(source, precision), "Submit stock with explicit grid");
+    precision.coordinateDenominator = 0;
+    settle();
+    require(preview.error().empty(), "Explicit grid import failed");
+    checkBounds(-0.5, 0.75);
+    require(preview.load(source, precision), "Submit binary64 stock");
+    settle();
+    require(preview.error().empty(), "Explicit binary64 import failed");
+    checkBounds(-0.375, 0.6875);
+    require(preview.load(source), "Submit stock with backend default");
+    settle();
+    require(preview.error().empty(), "Default precision import failed");
+    checkBounds(-0.5, 0.5);
+    const auto frame = preview.frame();
+    require(preview.load(cube(0, 0.125), {1}), "Submit stock that collapses on the grid");
+    settle();
+    require(!preview.error().empty() && preview.frame().meshes.at(0).geometry == frame.meshes.at(0).geometry,
+            "Failed quantized import replaced the stock");
+    checkBounds(-0.5, 0.5);
+}
+void operandImportPrecision()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>(GAGeometryInputPrecision{2});
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto settle = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    constexpr double ToolSide = 0.6875, Travel = 0.125;
+    std::shared_ptr<const GADataObject> cutter = cube(0, ToolSide);
+    ga::coordinates::RigidPose end;
+    end.translation.x = Travel;
+    const auto run = [&](GASpatialPreviewMotion motion, double side)
+    {
+        require(model.load(cube(0, 2)), "Load stock for operand precision");
+        settle();
+        const auto precision = motion.sourcePrecision;
+        require(model.runPoses(cutter, motion), "Submit operand with requested precision");
+        motion.sourcePrecision = GAGeometryInputPrecision{1};
+        settle();
+        const auto state = model.poseState();
+        require(state.status == GASpatialPreviewPoseStatus::Completed && state.published == 2 &&
+                    state.sourcePrecision == precision, "Lost operand precision during preparation");
+        const double volume = signedVolume(*model.captureMesh().build());
+        require(std::abs(volume - (8 - side * side * (side + Travel))) < VolumeTolerance,
+                "Cut used the wrong tool dimensions or quantized its travel");
+        const auto operand = model.captureOperand();
+        const auto bounds = operand ? operand->request().source->bounds() : std::nullopt;
+        require(bounds && bounds->max[0] == side, "Published tool has wrong dimensions");
+    };
+    GASpatialPreviewMotion sampled;
+    sampled.waypoints = {{}, end};
+    sampled.policy.sampling.maximumTranslationStep = Travel;
+    sampled.sourcePrecision = GAGeometryInputPrecision{4};
+    run(sampled, 0.75);
+    GASpatialPreviewMotion mixed;
+    mixed.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    mixed.operations = {{{}, GASpatialMotionOperation::Placement, {}},
+                        {{}, GASpatialMotionOperation::ConvexTranslation, {Travel, 0, 0}}};
+    mixed.sourcePrecision = GAGeometryInputPrecision{};
+    run(mixed, ToolSide);
+    mixed.sourcePrecision.reset();
+    run(mixed, 0.5);
+
+    const auto frame = model.frame();
+    const auto publishedSource = model.captureOperand()->request().source;
+    mixed.sourcePrecision = GAGeometryInputPrecision{1};
+    require(model.runPoses(cube(0, 0.125), mixed), "Submit tool that collapses on the grid");
+    settle();
+    const auto failed = model.poseState();
+    require(failed.status == GASpatialPreviewPoseStatus::Failed && !model.error().empty() && failed.published == 0 &&
+                failed.sourcePrecision == mixed.sourcePrecision, "Collapsed tool started a pose sequence");
+    const auto retained = model.captureOperand();
+    require(frame.meshes.at(0).geometry == model.frame().meshes.at(0).geometry &&
+                retained && retained->request().source == publishedSource, "Failed import changed the stock or tool");
+}
+void poseInputPrecision()
+{
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession preview(geometry, {}, {}, motion, {true});
+    const auto settle = [&]
+    {
+        while (preview.pending())
+        {
+            preview.poll();
+            preview.wait();
+        }
+    };
+    const ga::coordinates::PoseInputPrecision precision{4, 1};
+    const ga::coordinates::RigidPose start{{0.875, 0, 0}, {0, 0, 0.6, 0.8}};
+    auto end = start;
+    end.translation.x = 1.375;
+    for (bool sweep : {false, true})
+    {
+        require(preview.load(cube(0, 2)), "Load stock for pose precision");
+        settle();
+        GASpatialPreviewMotion request;
+        request.posePrecision = precision;
+        // The parent edge keeps its own precision while the sampled tool edge uses the request grid.
+        request.parentToScene.steps.push_back({{{0.0625, 0, 0}, {}}, false, {}});
+        if (sweep)
+        {
+            request.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+            request.operations = {{start, GASpatialMotionOperation::ConvexTranslation, {0.375, 0, 0}}};
+        }
+        else
+        {
+            request.waypoints = {start, end};
+            request.policy.sampling.maximumTranslationStep = 0.5;
+        }
+        require(preview.runPoses(cube(0, 1), request), "Submit precise pose cut");
+        request.posePrecision = {};
+        settle();
+        const auto state = preview.poseState();
+        require(state.status == GASpatialPreviewPoseStatus::Completed && state.posePrecision == precision &&
+                    state.published == (sweep ? 1u : 2u), "Pose precision lost during execution");
+        // The quaternion rounds to (0,0,1,1), a 90-degree rotation about Z.
+        require(std::abs(signedVolume(*preview.captureMesh().build()) - 6.5) < VolumeTolerance,
+                "Incorrect stock volume after quantized motion");
+        const auto tool = preview.captureOperand();
+        require(tool.has_value(), "Missing published operand");
+        const auto placed = tool->prepare(*motion);
+        require(placed.status == GAGeometryStatus::Success && placed.geometry, "Invalid published endpoint");
+        const auto bounds = placed.geometry->bounds();
+        require(bounds && bounds->min[0] == 0.5625 && bounds->max[0] == 1.5625 &&
+                    bounds->min[1] == 0 && bounds->max[1] == 1, "Published tool lost rotation or translation precision");
+        const auto overlay = preview.operandDisplay();
+        require(overlay && overlay->model.elements[12] == 1.5625f && std::abs(overlay->model.elements[0]) < 1e-6 &&
+                    std::abs(overlay->model.elements[1] - 1) < 1e-6, "Wireframe disagrees with cut endpoint");
+    }
+    const auto frame = preview.frame();
+    GASpatialPreviewMotion invalid;
+    invalid.posePrecision = precision;
+    invalid.waypoints = {{{1e18, 0, 0}, {}}};
+    require(preview.runPoses(cube(0, 1), invalid), "Submit unrepresentable pose");
+    settle();
+    require(preview.poseState().status == GASpatialPreviewPoseStatus::Failed && preview.poseState().published == 0 &&
+                preview.frame().meshes.at(0).geometry == frame.meshes.at(0).geometry,
+            "Invalid quantized translation published a cut");
+}
+
 void posePreview()
 {
     auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
@@ -289,15 +521,15 @@ void nonCuttingPlacement()
             model.wait();
         }
     };
-    require(!model.repositionOperand({}), "Missing placement accepted");
+    require(!model.repositionOperand({}) && !model.subtractPositionedOperand(), "Missing placement accepted");
     require(model.placeOperand(cube(0, 1), {}), "Placement without stock");
     drain();
     require(model.capturePositionedOperand() && model.operandDisplay() &&
-                model.frame().meshes.empty(),
+                model.frame().meshes.empty() && !model.subtractPositionedOperand(),
             "Free placement created stock or cut endpoint");
     require(model.load(cube(0, 2)), "Placement stock");
     drain();
-    require(!model.capturePositionedOperand(), "Load retained obsolete placement");
+    require(!model.capturePositionedOperand() && !model.subtractPositionedOperand(), "Load retained obsolete placement");
     require(model.subdivide(1), "Placement partition");
     drain();
     const auto frame = model.frame();
@@ -340,6 +572,8 @@ void nonCuttingPlacement()
     require(model.subtract(cube(-1, 1)), "Static cut");
     drain();
     const auto cutSource = model.capturePositionedOperand()->request().source;
+    require(model.captureOperand() && model.captureOperand()->request().source == cutSource,
+            "Static cut did not retain its native source");
     require(cutSource != source && model.repositionOperand(first), "Reposition the last cutting operand");
     drain();
     require(model.capturePositionedOperand()->request().source == cutSource &&
@@ -354,6 +588,322 @@ void nonCuttingPlacement()
     }
     require(headless.capturePositionedOperand() && !headless.operandDisplay(),
             "Native placement incorrectly depends on the optional wireframe");
+    const auto retained = *headless.capturePositionedOperand();
+    require(headless.load(cube(-1, 1)), "Replace scene before snapshot export");
+    while (headless.pending())
+    {
+        headless.poll();
+        headless.wait();
+    }
+    const auto exported = retained.buildExportMesh(*motion, *backend);
+    require(!headless.capturePositionedOperand() && exported->vertexCount() == 8 &&
+                std::abs(signedVolume(*exported) - 1) < VolumeTolerance,
+            "Held native operand did not survive scene replacement");
+    bool overBudget = false;
+    try
+    {
+        (void)retained.buildExportMesh(*motion, *backend, {.maximumVertices = 7});
+    }
+    catch (const std::length_error&)
+    {
+        overBudget = true;
+    }
+    require(overBudget, "Operand export ignored the mesh snapshot budget");
+}
+void positionedCut()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion);
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(model.load(cube(0, 2)), "Positioned cut stock");
+    drain();
+    require(model.subdivide(1), "Positioned cut partition");
+    drain();
+    const auto revision = model.captureMesh().revision();
+    require(model.placeOperand(cube(0, 1), {}), "Place cutter at first corner");
+    drain();
+
+    // Half a turn about Z puts the original unit cube in the opposite stock octant.
+    ga::coordinates::FrameTransformSnapshot endpoint;
+    endpoint.steps = {{{{2, 2, 1}, {0, 0, 1, 0}}, false}};
+    require(model.repositionOperand(endpoint), "Reposition to opposite corner");
+    drain();
+    const auto source = model.capturePositionedOperand()->request().source;
+    require(model.subtractPositionedOperand(), "Start cancellable positioned cut");
+    model.cancel();
+    drain();
+    require(model.captureMesh().revision() == revision && model.captureMesh().bodyCount() == 8,
+            "Cancelled positioned cut changed the stock");
+    require(model.subtractPositionedOperand(), "Retry positioned cut");
+    drain();
+    const auto stock = model.captureMesh();
+    require(model.error().empty() && stock.bodyCount() == 7 &&
+                std::abs(signedVolume(*stock.build()) - 7) < VolumeTolerance,
+            "Positioned cut removed more than the endpoint octant");
+    for (const auto& draw : model.frame().meshes)
+    {
+        const auto& vertices = draw.geometry->triangles;
+        require(std::any_of(vertices.begin(), vertices.end(), [](const auto& vertex)
+        {
+            const auto& p = vertex.position;
+            return p[0] < 1 || p[1] < 1 || p[2] < 1;
+        }), "Cut removed the source octant instead of the rotated endpoint");
+    }
+    require(!model.operandDisplay() && model.capturePositionedOperand()->request().source == source,
+            "Positioned cut depended on the wireframe or replaced its source");
+}
+void restoreStock()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto drainPreview = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    auto original = cube(0, 2);
+    require(model.load(std::move(original)), "Restore initial source");
+    drainPreview();
+    require(model.subdivide(1), "Restore partition");
+    drainPreview();
+    require(model.subtract(cube(-1, 1)), "Restore cut");
+    drainPreview();
+    require(model.frame().meshes.size() == 7 && model.operandDisplay(), "Restore fixture incomplete");
+    require(model.restoreInitialStock(), "Restore enqueue");
+    model.cancel();
+    drainPreview();
+    require(model.frame().meshes.size() == 7 && model.operandDisplay(), "Cancelled restore damaged published result");
+    require(model.restoreInitialStock(), "Restore after cancel");
+    drainPreview();
+    require(model.error().empty() && model.frame().meshes.size() == 1 &&
+                !model.operandDisplay() && std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance,
+            "Restore did not recover original volume/clear operand");
+    require(model.subtract(cube(-1, 3)), "Full deletion fixture");
+    drainPreview();
+    require(model.frame().meshes.empty() && model.hasInitialStock(), "Empty result lost stock source");
+    ga::coordinates::FrameTransformSnapshot moved;
+    moved.steps = {{{{10, 5, -3}, {0, 0, 1, 0}}, false}};
+    require(model.setStockPlacement(moved), "Set current pose after complete stock removal");
+    require(model.restoreInitialStock(), "Restore from empty");
+    drainPreview();
+    const auto restoredBounds = model.bounds();
+    require(restoredBounds && restoredBounds->min == std::array<double, 3>{8, 3, -3} &&
+                restoredBounds->max == std::array<double, 3>{10, 5, -1} &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance,
+            "Restore from empty lost the original geometry or the pose set after cutting");
+    require(model.load(cube(0, 3)), "New source fixture");
+    drainPreview();
+    require(model.subtract(cube(-1, 1)), "New source cut");
+    drainPreview();
+    require(model.load(mesh({0, 0, 0, 1, 0, 0, 0, 1, 0}, {0, 1, 2})), "Failed load fixture");
+    drainPreview();
+    require(!model.error().empty() && model.restoreInitialStock(), "Failure discarded last successful source");
+    drainPreview();
+    require(model.error().empty() && std::abs(signedVolume(*model.captureMesh().build()) - 27) < VolumeTolerance,
+            "Restored an outdated source after successful replacement");
+}
+void mergePartitions()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>(), {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+    };
+    require(!model.mergePartitions(), "Empty merge accepted");
+    require(model.load(cube(0, 2)), "Merge stock");
+    drain();
+    require(model.subdivide(1), "Merge partition");
+    drain();
+    require(model.subtract(cube(-1, 1)), "Merge cut");
+    drain();
+    const auto expected = backend->createWorker(box(*backend, -1, 1))->difference(box(*backend, 0, 2));
+    require(expected.status == GAGeometryStatus::Success && expected.geometry, "Reference stock difference failed");
+    const auto operand = model.operandDisplay();
+    ga::coordinates::FrameTransformSnapshot pose;
+    pose.steps = {{{{10, 5, 1}, {0, 0, 1, 1}}, false}};
+    require(model.setStockPlacement(pose), "Set stock pose before merge");
+    model.poll();
+    const auto stockModel = model.frame().meshes.front().model;
+    const auto worldBefore = model.captureWorldMesh().unite(*backend);
+    require(worldBefore.status == GAGeometryStatus::Success, "Capture world reference");
+    require(model.mergePartitions() && !model.mergePartitions() && !model.subdivide(), "Merge exclusivity");
+    model.cancel();
+    drain();
+    require(model.frame().meshes.size() == 7, "Cancelled merge changed scene");
+    require(model.mergePartitions(), "Merge retry");
+    drain();
+    require(model.error().empty() && model.frame().meshes.size() == 1 &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 7) < VolumeTolerance,
+            "Merged cut geometry wrong");
+    require(model.operandDisplay() && model.operandDisplay()->geometry == operand->geometry &&
+                model.operandDisplay()->model == operand->model &&
+                model.operandDisplay()->sceneRevision == model.captureMesh().revision(),
+            "Merge lost operand or display revision");
+    require(model.frame().meshes.front().model == stockModel, "Merge reset stock pose");
+    const auto sameGeometry = [&](const GASpatialGeometryResult& a, const GASpatialGeometryResult& b)
+    {
+        require(a.status == GAGeometryStatus::Success && a.geometry &&
+                    b.status == GAGeometryStatus::Success && b.geometry, "Missing union geometry");
+        const auto ab = backend->createWorker(b.geometry)->difference(a.geometry);
+        const auto ba = backend->createWorker(a.geometry)->difference(b.geometry);
+        require(ab.status == GAGeometryStatus::Success && ab.geometry && !ab.geometry->bounds() &&
+                    ba.status == GAGeometryStatus::Success && ba.geometry && !ba.geometry->bounds(),
+                "Merge changed the exact stock geometry");
+    };
+    sameGeometry(expected, model.captureMesh().unite(*backend));
+    sameGeometry(worldBefore, model.captureWorldMesh().unite(*backend));
+    require(model.subdivide(1), "Repartition merged geometry");
+    drain();
+    require(model.frame().meshes.size() > 1, "Merged geometry could not be subdivided");
+    require(model.restoreInitialStock(), "Merge lost initial stock");
+    drain();
+    require(model.frame().meshes.front().model == stockModel &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance,
+            "Merge overwrote restore baseline");
+    require(model.setStockPlacement({}), "Reset stock pose");
+    require(model.subdivide(1), "Restored scene cannot repartition");
+    drain();
+    require(model.frame().meshes.size() == 8 && model.subtract(cube(-1, 3)), "Post-merge partition/cut");
+    drain();
+    require(!model.mergePartitions(), "Empty union semantics");
+}
+void stockPlacement()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true});
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        model.poll();
+    };
+    const auto same = [&](const GASpatialGeometry& a, const GASpatialGeometry& b)
+    {
+        auto left = backend->createWorker(a)->difference(b), right = backend->createWorker(b)->difference(a);
+        require(left.status == GAGeometryStatus::Success && right.status == GAGeometryStatus::Success &&
+                    !left.geometry->bounds() && !right.geometry->bounds(),
+                "World/local exact sets differ");
+    };
+    require(!model.setStockPlacement({}), "Stock pose accepted before stock load");
+    require(model.load(cube(0, 2)), "Stock placement load");
+    drain();
+    require(model.subdivide(1), "Stock placement partition");
+    drain();
+    const auto before = model.frame();
+    const auto local = model.captureMesh();
+    const auto revision = local.revision();
+    ga::coordinates::FrameTransformSnapshot path;
+    path.steps = {{{{10, 5, 1}, {.2, .3, .4, 1}}, false}, {{{.25, .5, .125}, {.1, 0, .2, 1}}, true}};
+    require(model.placeOperand(cube(0, 1), {}), "Place world-space operand before moving stock");
+    drain();
+    const auto operandBefore = model.operandDisplay();
+    require(model.setStockPlacement(path), "Stock placement rejected");
+    model.poll();
+    require(model.captureMesh().revision() == revision && model.frame().meshes.size() == 8, "Stock pose rebuilt scene");
+    for (std::size_t i = 0; i < before.meshes.size(); ++i)
+        require(model.frame().meshes[i].id == before.meshes[i].id &&
+                    model.frame().meshes[i].geometry == before.meshes[i].geometry &&
+                    model.frame().meshes[i].model != before.meshes[i].model,
+                "Stock pose rebuilt caches or failed display");
+    GASpatialMotionRequest worldStock;
+    worldStock.source = box(*backend, 0, 2);
+    worldStock.localToScene = path;
+    const auto referenceStock = motion->prepare(worldStock);
+    require(referenceStock.status == GAGeometryStatus::Success &&
+                model.bounds()->contains(*referenceStock.geometry->bounds()),
+            "World stock bounds are not conservative");
+    const auto heldWorld = model.captureWorldMesh();
+    require(std::abs(signedVolume(*heldWorld.build()) - 8) < VolumeTolerance, "Held world stock lost volume");
+    const auto worldModel = model.frame().meshes.front().model;
+    require(operandBefore && model.operandDisplay() && model.operandDisplay()->model == operandBefore->model &&
+                model.operandDisplay()->geometry == operandBefore->geometry, "Moving stock also moved the operand");
+    require(model.load(std::make_shared<GAMeshDataObject>()), "Queue invalid stock replacement");
+    drain();
+    require(!model.error().empty() && model.frame().meshes.front().model == worldModel &&
+                model.captureMesh().revision() == revision, "Failed load replaced the previous stock pose");
+    auto invalid = path;
+    invalid.steps.front().localToParent.rotation = {0, 0, 0, 0};
+    require(!model.setStockPlacement(invalid) && model.frame().meshes.front().model == worldModel &&
+                model.captureMesh().revision() == revision,
+            "Invalid pose partially published");
+    GASpatialPreviewMotion cut;
+    cut.parentToScene = path;
+    cut.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    cut.operations = {{{}, GASpatialMotionOperation::ConvexTranslation, {.3, .2, -.1}}};
+    GASpatialMotionRequest worldCut;
+    worldCut.source = box(*backend, .2, .8);
+    worldCut.localToScene = path;
+    worldCut.operation = GASpatialMotionOperation::ConvexTranslation;
+    worldCut.translation = {.3, .2, -.1};
+    auto tool = motion->prepare(worldCut);
+    require(tool.status == GAGeometryStatus::Success, "World cutter fixture");
+    auto expected = backend->createWorker(tool.geometry)->difference(referenceStock.geometry);
+    require(expected.status == GAGeometryStatus::Success && model.runPoses(cube(.2, .8), cut), "World sweep request");
+    require(!model.setStockPlacement({}), "Busy stock pose accepted");
+    drain();
+    require(model.error().empty() && model.poseState().published == 1 &&
+                model.poseState().latest->step.statistics.booleans > 0,
+            "Stock-local sweep query missed world cutter");
+    const auto referenceMesh = GASpatialMeshSnapshot::fromGeometry(expected.geometry).build();
+    require(std::abs(signedVolume(*model.captureWorldMesh().build()) - signedVolume(*referenceMesh)) < VolumeTolerance,
+            "Stock-local sweep disagrees with the world reference difference");
+    require(std::abs(signedVolume(*heldWorld.build()) - 8) < VolumeTolerance, "Held snapshot changed after cutting");
+    auto operand = model.captureOperand()->prepare(*motion);
+    auto endpoint = worldCut;
+    endpoint.operation = GASpatialMotionOperation::Placement;
+    endpoint.translation = {};
+    endpoint.localToScene.steps.push_back({{{.3, .2, -.1}, {}}, false});
+    same(operand.geometry, motion->prepare(endpoint).geometry);
+    const auto stockModel = model.frame().meshes.front().model;
+    require(model.restoreInitialStock(), "Restore rotated stock");
+    drain();
+    const auto restored = model.frame();
+    require(restored.meshes.size() == 1 && restored.meshes.front().model == stockModel &&
+                model.stockPlacement().steps.size() == path.steps.size() &&
+                model.bounds()->contains(*referenceStock.geometry->bounds()) &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 8) < VolumeTolerance &&
+                !model.captureOperand() && !model.capturePositionedOperand(),
+            "Restore changed stock placement, lost initial geometry or retained a cutting operand");
+    require(model.load(cube(0, 2)), "Stock replacement reset");
+    drain();
+    require(model.stockPlacement().steps.empty() && model.bounds()->min[0] == 0, "New stock retained old placement");
+    require(model.subdivide(1), "Translated static partition");
+    drain();
+    ga::coordinates::FrameTransformSnapshot translated;
+    translated.steps = {{{{10, 10, 10}, {}}, false}};
+    require(model.setStockPlacement(translated) && model.subtract(cube(10, 11)), "World static subtraction");
+    drain();
+    require(model.error().empty() && model.frame().meshes.size() == 7 &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 7) < VolumeTolerance,
+            "Static operand ignored stock frame");
+    translated.steps.front().localToParent.translation = {11, 11, 11};
+    require(model.placeOperand(cube(0, 1), translated), "World free placement");
+    drain();
+    require(model.subtractPositionedOperand(), "World positioned cut");
+    drain();
+    require(model.error().empty() && model.frame().meshes.size() == 6 &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 6) < VolumeTolerance,
+            "Positioned cut ignored stock frame");
 }
 void operandPoseDisplay()
 {
@@ -397,6 +947,16 @@ void operandPoseDisplay()
     const auto display = model.operandDisplay();
     require(observed == 3 && display && display->sample == 2 && geometry->triangles.size() == 36,
             "No-op poses did not update the display");
+    const auto held = model.captureOperand();
+    require(held.has_value(), "Published sweep endpoint missing");
+    GACgalSpatialMotionAdapter placement;
+    const auto placed = held->prepare(placement);
+    require(placed.status == GAGeometryStatus::Success && placed.geometry, "Endpoint placement failed");
+    const auto bounds = placed.geometry->bounds();
+    require(bounds && std::abs(bounds->min[0] - 11.75) < 1e-12 && std::abs(bounds->max[0] - 12) < 1e-12 &&
+                std::abs(bounds->min[1] - 1) < 1e-12 &&
+                std::abs(signedVolume(*held->buildExportMesh(placement, *backend)) - .015625) < VolumeTolerance,
+            "Published snapshot used swept geometry or misplaced the endpoint");
     const auto& m = display->model.elements;
     require(std::abs(m[12] - 12) < 1e-5 && std::abs(m[13] - 1) < 1e-5 && std::abs(m[1] - 1) < 1e-5,
             "Sweep endpoint did not use parent rotation followed by scene displacement");
@@ -423,7 +983,8 @@ void operandPoseDisplay()
             "Preparation failure changed published operand");
     require(model.load(cube(0, 2)), "Operand display clear");
     drain();
-    require(!model.operandDisplay(), "New stock kept old operand");
+    require(!model.operandDisplay() && !model.captureOperand() && held->prepare(placement).geometry,
+            "Stock replacement did not retire the cut record or invalidated a captured snapshot");
     GASpatialPreviewMotion rotating;
     rotating.waypoints = {{}, {{.5, 0, 0}, ga::coordinates::axisAngle({0, 0, 1}, .2)}};
     rotating.policy.sampling.maximumTranslationStep = .25;
@@ -436,11 +997,16 @@ void operandPoseDisplay()
     }
     model.cancel();
     drain();
+    require(model.captureOperand() && model.captureOperand()->request().localToScene.approximatePose().translation.x == 0,
+            "Cancellation exported a step beyond its published prefix");
     require(model.poseState().published == 1 && model.operandDisplay() && model.operandDisplay()->sample == 0 &&
                 model.operandDisplay()->sceneRevision == model.captureMesh().revision(),
             "Cancelled prefix displayed an uncommitted pose");
     require(model.runPoses(cube(0, .25), rotating), "Rotating restart");
     drain();
+    require(model.captureOperand() &&
+                std::abs(model.captureOperand()->request().localToScene.approximatePose().translation.x - .25) < 1e-12,
+            "Failed step replaced the last published native pose");
     require(model.poseState().status == GASpatialPreviewPoseStatus::Failed && model.poseState().published == 2 &&
                 model.operandDisplay()->sample == 1 &&
                 std::abs(model.operandDisplay()->model.elements[0] - std::cos(.1)) < 1e-5 &&
@@ -520,9 +1086,17 @@ int main()
         test();
         preview();
         resultSnapshot();
+        solidExportPreparation();
+        stockImportPrecision();
+        operandImportPrecision();
+        poseInputPrecision();
         posePreview();
         mixedPreview();
         nonCuttingPlacement();
+        positionedCut();
+        restoreStock();
+        mergePartitions();
+        stockPlacement();
         operandPoseDisplay();
     }
     catch (const std::exception& e)

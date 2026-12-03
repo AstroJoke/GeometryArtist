@@ -103,7 +103,7 @@ void format()
         bad.replace(bad.find(field), field.size(), replacement);
         rejected([&] { (void)gaReadDemoReplay(bad); });
     };
-    corrupt("GA_CUTTING_DEMO 1", "GA_CUTTING_DEMO 2");
+    corrupt("GA_CUTTING_DEMO 1", "GA_CUTTING_DEMO 99");
     corrupt("STOCK\n8 36", "STOCK\n4097 36");
     corrupt("0 2 1\n", "8 2 1\n");
     corrupt("OPERATIONS 2 32", "OPERATIONS 100001 100001");
@@ -123,13 +123,51 @@ void format()
     rejected([&] { (void)gaDemoReplay(invalid); });
 }
 
-#ifdef GA_TEST_REPLAY_CGAL
-std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe)
+void precisionFormat()
 {
-    GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(), {}, {},
+    using MeshPrecision = std::optional<GAGeometryInputPrecision>;
+    const std::array<MeshPrecision, 3> policies{std::nullopt, GAGeometryInputPrecision{},
+                                              GAGeometryInputPrecision{std::numeric_limits<std::uint32_t>::max()}};
+    for (auto recipe : {mixedRecipe(), gaSphereDemoRecipe({1, 0})})
+        for (auto stock : policies)
+            for (auto tool : policies)
+                for (ga::coordinates::PoseInputPrecision pose : {ga::coordinates::PoseInputPrecision{}, {17, 31}})
+                {
+                    recipe.stockPrecision = stock;
+                    recipe.motion.sourcePrecision = tool;
+                    recipe.motion.posePrecision = pose;
+                    const auto text = gaDemoReplay(recipe);
+                    const auto copy = gaReadDemoReplay(text);
+                    check(copy.stockPrecision == stock && copy.motion.sourcePrecision == tool &&
+                              copy.motion.posePrecision == pose && gaDemoReplay(copy) == text,
+                          "Replay changed the input precision policy");
+                }
+    auto recipe = mixedRecipe();
+    recipe.stockPrecision = GAGeometryInputPrecision{2};
+    recipe.motion.sourcePrecision = GAGeometryInputPrecision{0};
+    recipe.motion.posePrecision = {8, 16};
+    const auto text = gaDemoReplay(recipe);
+    const std::string header = "GA_CUTTING_DEMO 4\n0\nPRECISION 2 0 8 16\n";
+    check(text.starts_with(header), "Explicit precision header changed");
+    for (const auto* bad : {"2 0 8", "-1 0 8 16", "2 0 8 4294967296", "inherit 0 8 16", "2 0 8 16 1"})
+        rejected([&] { (void)gaReadDemoReplay("GA_CUTTING_DEMO 4\n0\nPRECISION " + std::string(bad) +
+                                             "\n" + text.substr(header.size())); });
+    recipe.stockPrecision.reset();
+    const auto partial = gaDemoReplay(recipe);
+    check(partial.starts_with("GA_CUTTING_DEMO 5\n0\nPRECISION inherit 0 8 16\n"),
+          "Replay did not distinguish inherited and explicit zero precision");
+}
+
+#ifdef GA_TEST_REPLAY_CGAL
+std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe, bool background = false,
+                                      GAGeometryInputPrecision backendPrecision = {})
+{
+    GASpatialPreviewSession preview(std::make_shared<GACgalSpatialGeometryAdapter>(backendPrecision), {}, {},
                                     std::make_shared<GACgalSpatialMotionAdapter>());
     GACuttingDemoController controller(preview);
-    check(controller.start([&] { return recipe; }), "Replay fixture rejected");
+    const bool started = background ? controller.startBackground([&](std::stop_token) { return recipe; }, recipe.metadata)
+                                    : controller.start([&] { return recipe; });
+    check(started, "Replay fixture rejected");
     while (controller.active() || preview.pending())
     {
         preview.poll();
@@ -139,6 +177,9 @@ std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe)
     check(controller.report().status == GADemoRunStatus::Completed &&
               preview.poseState().published == recipe.motion.waypoints.size() + recipe.motion.operations.size(),
           "Replay did not publish all cuts");
+    check(preview.poseState().sourcePrecision == recipe.motion.sourcePrecision &&
+              preview.poseState().posePrecision == recipe.motion.posePrecision,
+          "Replay precision did not reach the cutting session");
     std::vector<std::array<float, 3>> points;
     for (const auto& mesh : preview.frame().meshes)
         for (const auto& vertex : mesh.geometry->triangles)
@@ -146,6 +187,35 @@ std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe)
     std::sort(points.begin(), points.end());
     check(!points.empty(), "Empty cut result");
     return points;
+}
+void precisionCuts()
+{
+    auto recipe = gaSphereDemoRecipe({1, 0});
+    const auto cube = dynamic_cast<const GAMeshDataObject&>(*recipe.stock).view();
+    auto box = [&](double halfX, double halfYZ)
+    {
+        std::vector<double> positions(cube.positions, cube.positions + 3 * cube.vertexCount);
+        for (std::size_t i = 0; i < positions.size(); ++i)
+            positions[i] *= i % 3 == 0 ? halfX : halfYZ;
+        auto mesh = std::make_shared<GAMeshDataObject>("Box");
+        check(mesh->setData({positions.data(), cube.vertexCount, cube.indices, cube.indexCount}), "Invalid test box");
+        return mesh;
+    };
+    recipe.operand = box(.61, 2);
+    recipe.stock = box(1.26, 1);
+    recipe.motion.waypoints = {{{1.13, 0, 0}, {0, 0, 0, 1}}};
+    recipe.stockPrecision = GAGeometryInputPrecision{4};
+    recipe.motion.sourcePrecision = GAGeometryInputPrecision{4};
+    recipe.motion.posePrecision = {4, 16};
+    for (bool background : {false, true})
+    {
+        auto points = cut(gaReadDemoReplay(gaDemoReplay(recipe)), background, {2});
+        check(points.front()[0] == -1.25f && points.back()[0] == .75f, "Wrong bounds after precision replay");
+    }
+    recipe.stockPrecision.reset();
+    recipe.motion.sourcePrecision = GAGeometryInputPrecision{};
+    auto points = cut(gaReadDemoReplay(gaDemoReplay(recipe)), true, {2});
+    check(points.front()[0] == -1.5f && points.back()[0] == .64f, "Mixed inheritance changed the cut bounds");
 }
 #endif
 } // namespace
@@ -159,10 +229,12 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
         {
             for (const auto& recipe : {gaSphereDemoRecipe({1, 0}), mixedRecipe()})
                 check(cut(recipe) == cut(gaReadDemoReplay(gaDemoReplay(recipe))), "Replay produced different geometry");
+            precisionCuts();
             return 0;
         }
 #endif
         format();
+        precisionFormat();
     }
     catch (const std::exception& error)
     {

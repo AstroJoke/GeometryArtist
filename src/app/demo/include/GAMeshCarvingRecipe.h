@@ -1,6 +1,7 @@
 #pragma once
 #include "GASpatialPreviewSession.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <stop_token>
 
@@ -12,12 +13,17 @@ enum class GACarvingOrientation
 };
 struct GAMeshCarvingPolicy
 {
+    static constexpr std::uint32_t DefaultCoordinateDenominator = 1'000'000;
+    static constexpr std::uint32_t DefaultQuaternionDenominator = 1'000'000'000;
     GACarvingOrientation orientation = GACarvingOrientation::ThreeAxes;
     bool cutDuringReorientation = true;
     double maximumRotationStepDegrees = 5;
     double toolRadius = .09, toolHeight = .12, lateralPitch = .11, layerPitch = .10;
     unsigned toolSegments = 16, maximumSweepRefinements = 4;
     std::size_t maximumGridPoints = 100000, maximumOperations = 100000;
+    GAGeometryInputPrecision stockPrecision{DefaultCoordinateDenominator};
+    GAGeometryInputPrecision sourcePrecision{DefaultCoordinateDenominator};
+    ga::coordinates::PoseInputPrecision posePrecision{DefaultCoordinateDenominator, DefaultQuaternionDenominator};
 };
 struct GAMeshCarvingStatistics
 {
@@ -31,6 +37,7 @@ struct GAMeshCarvingRecipe
     GASpatialPreviewMotion motion;
     GAMeshCarvingStatistics statistics;
     bool cancelled = false;
+    GAGeometryInputPrecision stockPrecision;
 };
 GAMeshCarvingPolicy gaBunnyDetailPolicy(unsigned detail);
 GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAMeshCarvingPolicy policy = {},

@@ -18,17 +18,20 @@ constexpr int InputDecimals = 6;
 constexpr int DefaultRotationAxis = 2;
 constexpr double DegreesPerRadian = HalfTurnDegrees / std::numbers::pi;
 } // namespace
-std::optional<GASpatialPlacementSettings> gaRequestSpatialPlacement(QWidget* parent)
+std::optional<GASpatialPlacementSettings> gaRequestSpatialPlacement(QWidget* parent, bool stock)
 {
     QDialog dialog(parent);
     dialog.setObjectName("spatialPlacementDialog");
-    dialog.setWindowTitle(QObject::tr("Absolute operand placement (no cutting)"));
+    dialog.setWindowTitle(stock ? QObject::tr("Absolute stock placement") : QObject::tr("Absolute operand placement (no cutting)"));
     auto* layout = new QVBoxLayout(&dialog);
     auto* note =
         new QLabel(QObject::tr("Enter an absolute pose in scene coordinates. "
                                "The translation places the mesh origin. "
                                "Rotation is about that origin. Lengths use mesh units."),
                    &dialog);
+    if (stock)
+        note->setText(QObject::tr("Enter the absolute stock pose in scene coordinates. The translation places the "
+                                  "stock origin. Rotation is about that origin. Lengths use mesh units."));
     note->setWordWrap(true);
     layout->addWidget(note);
     auto* form = new QFormLayout;

@@ -2,13 +2,22 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiMeshWidget.h"
+#include <QSplitter>
+#include <QToolBar>
+#include <QToolButton>
+#include "GACgalGeometryTestMeshes.h"
+#include "IGAMeshInputRepairer.h"
 #include "GAHelicalMeshSession.h"
 #include <QLabel>
 #include <QPushButton>
 #include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
+#include "GAMeshCarvingRecipe.h"
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <QCheckBox>
 #include <QComboBox>
@@ -281,6 +290,20 @@ void checkNonCuttingPlacement(const QString& plugin, const QString& root)
     window.findChild<QAction*>("actionReset")->trigger();
     finishPreview(window);
     check(window.spatialOperandModel() == moved, "Cancelled placement changed the preview");
+
+    GASpatialPlacementSettings atStock;
+    atStock.translation = {-3, -3, -3};
+    check(window.placeSelectedOperand(atStock, true), "Move held cutter into stock");
+    finishPreview(window);
+    const auto cutPose = window.spatialOperandModel();
+    auto* cut = window.findChild<QAction*>("actionSubtractPositionedOperand");
+    check(cut && window.findChild<QMenu*>("menuEdit")->actions().contains(cut), "Positioned cut menu missing");
+    cut->trigger();
+    check(window.spatialPreviewPending() && !window.subtractPositionedOperand(), "Duplicate positioned cut accepted");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7 &&
+              window.spatialOperandModel() == cutPose && window.artifactCount() == 2,
+          "Cut at current pose used the selected stock or lost the positioned operand");
 }
 
 void checkHelicalEntry(const QString& plugin, const QString& root)
@@ -363,6 +386,452 @@ void checkHelicalEntry(const QString& plugin, const QString& root)
           "Plugin-free generated mesh unavailable");
     finishPreview(independent);
 }
+bool setSelfIntersectionLimit(QDialog& dialog, int limit)
+{
+    auto* toggle = dialog.findChild<QCheckBox*>("repairSelfIntersections");
+    auto* iterations = dialog.findChild<QSpinBox*>("repairSelfIntersectionIterations");
+    if (!toggle || !iterations || toggle->isChecked() || iterations->isEnabled() ||
+        iterations->value() != GAMeshInputRepairOptions::DefaultSelfIntersectionIterations ||
+        iterations->minimum() != 1 || iterations->maximum() != GAMeshInputRepairOptions::MaximumSelfIntersectionIterations)
+        return false;
+    toggle->setChecked(true);
+    iterations->setValue(limit);
+    return iterations->isEnabled() && iterations->value() == limit;
+}
+void saveOffFromMenu(geomart::GeometryArtistMain& window, const char* actionName, const QString& output,
+                     bool requestRepair = false)
+{
+    auto* action = window.findChild<QAction*>(actionName);
+    auto* menu = window.findChild<QMenu*>("menuFile");
+    check(action && menu && menu->actions().contains(action), "File menu OFF export entry missing");
+    bool selected = false;
+    const auto chooseFile = [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        if (dialog->acceptMode() != QFileDialog::AcceptSave || dialog->defaultSuffix() != "off" ||
+            !dialog->selectedNameFilter().contains("*.off"))
+        {
+            dialog->reject();
+            return;
+        }
+        dialog->selectFile(output.chopped(4));
+        selected = QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    };
+    if (requestRepair)
+    {
+        QTimer::singleShot(0, &window, [&]
+        {
+            auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto* planar = dialog->findChild<QCheckBox*>("repairPlanar");
+            auto* stitch = dialog->findChild<QCheckBox*>("repairStitch");
+            if (!planar || !stitch || planar->isChecked() || stitch->isChecked() || !setSelfIntersectionLimit(*dialog, 3))
+            {
+                dialog->reject();
+                return;
+            }
+            planar->setChecked(true);
+            stitch->setChecked(true);
+            dialog->accept();
+            QTimer::singleShot(0, &window, chooseFile);
+        });
+    }
+    else
+        QTimer::singleShot(0, &window, chooseFile);
+    action->trigger();
+    check(selected && window.spatialPreviewPending() && !window.subtractPositionedOperand(),
+          "OFF file dialog or background export failed");
+}
+void checkPositionedExport(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Operand export plugin");
+    const auto output = root + QString::fromUtf8("/\u5200\u5177 positioned.off");
+    check(!window.exportPositionedOperand(output), "Export accepted without an operand");
+    const auto stock = root + "/operand-export-stock.off", source = root + "/operand-export-source.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(source, cubeOff(2, 3));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Load stock");
+    finishPreview(window);
+    check(window.importFile(source).status == GAFileStatus::Success, "Import export operand");
+    GASpatialPlacementSettings pose;
+    pose.translation = {-2, -2, -2};
+    check(window.placeSelectedOperand(pose), "Place cutter in stock");
+    finishPreview(window);
+    const auto publishedPath = root + "/last-cut.off";
+    check(!window.exportSpatialOperand(publishedPath), "Free placement became a published cut");
+    check(window.subtractPositionedOperand() && !window.exportSpatialOperand(publishedPath), "Cut at previous pose");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Previous cut failed");
+
+    window.findChild<QListWidget*>("importedMeshList")->setCurrentRow(0);
+    window.findChild<QAction*>("actionShowSpatialOperand")->setChecked(false);
+    constexpr double X = 16'777'216.25;
+    pose.translation = {X, 10, -5};
+    pose.rotationRadians = std::numbers::pi / 2;
+    check(window.placeSelectedOperand(pose, true) && !window.exportPositionedOperand(output),
+          "Operand export accepted before repositioning finished");
+    finishPreview(window);
+    const auto camera = window.spatialCameraMatrix();
+    const auto bodies = window.displayedMeshCount();
+    saveOffFromMenu(window, "actionExportPositionedOperand", output);
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
+              window.displayedMeshCount() == bodies && window.artifactCount() == 2 && window.dataObjectCount() == 2,
+          "Export changed the preview or live document");
+    QFile file(output);
+    check(file.open(QIODevice::ReadOnly), "Positioned OFF file missing");
+    const auto bytes = file.readAll();
+    file.close();
+    std::istringstream off(bytes.toStdString());
+    std::string magic;
+    unsigned vertices, faces, edges;
+    check((off >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices == 8 && faces == 12,
+          "Wrong positioned OFF mesh");
+    unsigned corners = 0;
+    for (unsigned i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check(bool(off >> x >> y >> z), "Missing operand vertex");
+        const auto side = [](double value, double low)
+        {
+            if (std::abs(value - low) < 1e-7)
+                return 0;
+            if (std::abs(value - (low + 1)) < 1e-7)
+                return 1;
+            throw std::runtime_error("OFF vertex does not match current native pose");
+        };
+        const auto corner = side(x, X - 3) + 2 * side(y, 12) + 4 * side(z, -3);
+        corners |= 1u << corner;
+    }
+    check(corners == 0xff, "Positioned OFF lost cube corners");
+    check(!window.exportPositionedOperand(output + ".obj"), "Unsupported operand suffix accepted");
+
+    // The selected stock becomes a different positioned operand, while the cut still refers to the unit tool.
+    check(window.placeSelectedOperand(pose), "Select a different source for free placement");
+    finishPreview(window);
+    saveOffFromMenu(window, "actionExportSpatialOperand", publishedPath);
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && window.spatialCameraMatrix() == camera &&
+              window.displayedMeshCount() == bodies && window.dataObjectCount() == 2 && window.artifactCount() == 2,
+          "Published operand export changed the preview");
+    QFile publishedFile(publishedPath);
+    check(publishedFile.open(QIODevice::ReadOnly), "Published operand OFF missing");
+    const auto publishedBytes = publishedFile.readAll();
+    std::istringstream published(publishedBytes.toStdString());
+    check((published >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices == 8 && faces == 12,
+          "Published OFF topology wrong");
+    corners = 0;
+    for (unsigned i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check((published >> x >> y >> z) && (x == 0 || x == 1) && (y == 0 || y == 1) && (z == 0 || z == 1),
+              "Published OFF used the active operand or its new pose");
+        corners |= 1u << static_cast<unsigned>(x + 2 * y + 4 * z);
+    }
+    check(corners == 0xff, "Last cut OFF lost corners");
+    pose.translation = {1e20, 0, 0};
+    pose.rotationRadians = 0;
+    check(window.placeSelectedOperand(pose, true), "Collapsed export fixture");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.exportPositionedOperand(output), "Precision failure fixture");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly) && file.readAll() == bytes,
+          "Collapsed OFF coordinates replaced the previous export");
+}
+void checkRepairEntry(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Repair plugin");
+    check(!window.repairSelectedMesh({}), "Repair accepted without a selected mesh");
+    const auto stock = root + "/repair-stock.off", open = root + "/repair-open.off";
+    fixture(stock, cubeOff(0, 2));
+    auto lines = cubeOff(0, 1).split('\n');
+    lines[1] = "8 10 0";
+    lines.removeAt(10);
+    lines.removeAt(10);
+    fixture(open, lines.join('\n'));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Repair stock");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Partition repair stock");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 8, "Missing stock partitions");
+    check(window.importFile(open).status == GAFileStatus::Success, "Open repair source import");
+
+    check(window.repairSelectedMesh({}), "Default repair not accepted");
+    check(!window.subdividePreview() && !window.exportSpatialMesh(root + "/busy-repair.off") &&
+              window.importFile(stock).status != GAFileStatus::Success,
+          "Repair did not reserve application mutation");
+    finishPreview(window);
+    check(!window.meshRepairError().isEmpty() && window.artifactCount() == 2 && window.displayedMeshCount() == 8,
+          "Failed repair published data or damaged stock");
+    auto* action = window.findChild<QAction*>("actionRepairSelectedMesh");
+    auto* menu = window.findChild<QMenu*>("menuEdit");
+    check(action && menu && menu->actions().contains(action), "Repair menu missing");
+    auto* list = window.findChild<QListWidget*>("importedMeshList");
+    const auto sourceId = list->currentItem()->data(Qt::UserRole);
+    QTimer::singleShot(0, &window, [&]
+    {
+        if (auto* dialog = window.findChild<QDialog*>("meshRepairDialog"))
+            dialog->reject();
+    });
+    action->trigger();
+    check(!window.spatialPreviewPending() && list->count() == 2, "Dismissed repair dialog submitted work");
+    bool opened = false;
+    QTimer::singleShot(0, &window,
+                       [&]
+                       {
+                           if (auto* dialog = window.findChild<QDialog*>("meshRepairDialog"))
+                           {
+                               auto* fill = dialog->findChild<QCheckBox*>("repairFillHoles");
+                               auto* planar = dialog->findChild<QCheckBox*>("repairPlanar");
+                               auto* split = dialog->findChild<QCheckBox*>("repairSplit");
+                               auto* stitch = dialog->findChild<QCheckBox*>("repairStitch");
+                               opened = dialog->windowTitle() == "Repair selected mesh" && fill && !fill->isChecked() &&
+                                        planar && !planar->isChecked() && split && !split->isChecked() &&
+                                        stitch && !stitch->isChecked();
+                               if (!opened)
+                               {
+                                   dialog->reject();
+                                   return;
+                               }
+                               planar->setChecked(true);
+                               fill->setChecked(true);
+                               dialog->findChild<QSpinBox*>("repairHoleEdges")->setValue(4);
+                               dialog->accept();
+                           }
+                       });
+    action->trigger();
+    check(opened && window.spatialPreviewPending(), "Repair dialog or defaults failed");
+    list->setCurrentRow(0); // The worker already holds the chosen source.
+    finishPreview(window);
+    check(window.meshRepairError().isEmpty() && window.artifactCount() == 3 && window.dataObjectCount() == 3 &&
+              window.displayedMeshCount() == 8,
+          "Repaired mesh not independently published");
+    check(list->count() == 3 && list->currentRow() == 2 && list->item(1)->data(Qt::UserRole) == sourceId &&
+              list->currentItem()->data(Qt::UserRole) != sourceId, "Repair did not select a separate artifact");
+    check(window.previewSelectedMesh(), "Repaired artifact cannot preview");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Repaired artifact is not a valid solid");
+    list->setCurrentRow(1);
+    check(window.previewSelectedMesh(), "Original open mesh preview fixture");
+    finishPreview(window);
+    check(!window.spatialPreviewError().isEmpty(), "Repair modified original open mesh");
+    GAMeshInputRepairOptions options;
+    options.fillHoles = true;
+    check(window.repairSelectedMesh(options), "Cancel repair start");
+    window.findChild<QAction*>("actionReset")->trigger();
+    finishPreview(window);
+    check(window.artifactCount() == 3 && window.dataObjectCount() == 3, "Cancelled repair published data");
+}
+void checkSelfIntersectionRepair(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Self-intersection fixture plugin");
+    const auto path = root + "/folded-cube.off";
+    const auto source = ga::cgal_test::penetratedCube();
+    const auto view = source->view();
+    std::ostringstream off;
+    off << "OFF\n" << view.vertexCount << ' ' << view.indexCount / 3 << " 0\n";
+    for (std::size_t i = 0; i < view.vertexCount; ++i)
+        off << view.positions[3 * i] << ' ' << view.positions[3 * i + 1] << ' ' << view.positions[3 * i + 2] << '\n';
+    for (std::size_t i = 0; i < view.indexCount; i += 3)
+        off << "3 " << view.indices[i] << ' ' << view.indices[i + 1] << ' ' << view.indices[i + 2] << '\n';
+    fixture(path, QByteArray::fromStdString(off.str()));
+    check(window.importFile(path).status == GAFileStatus::Success, "Import folded mesh");
+    check(window.repairSelectedMesh({}), "Submit default repair");
+    finishPreview(window);
+    check(!window.meshRepairError().isEmpty() && window.artifactCount() == 1, "Default repair rebuilt the surface");
+    auto* action = window.findChild<QAction*>("actionRepairSelectedMesh");
+    check(action, "Repair action missing");
+    for (int limit : {1, static_cast<int>(GAMeshInputRepairOptions::DefaultSelfIntersectionIterations)})
+    {
+        bool selected = false;
+        QTimer::singleShot(0, &window, [&]
+        {
+            if (auto* dialog = window.findChild<QDialog*>("meshRepairDialog"))
+            {
+                selected = setSelfIntersectionLimit(*dialog, limit);
+                dialog->accept();
+            }
+        });
+        action->trigger();
+        check(selected && window.spatialPreviewPending(), "Repair iteration control unavailable");
+        finishPreview(window);
+        if (limit == 1)
+            check(!window.meshRepairError().isEmpty() && window.artifactCount() == 1 && window.dataObjectCount() == 1,
+                  "Exhausted repair published a partial mesh");
+    }
+    check(window.meshRepairError().isEmpty() && window.artifactCount() == 2 && window.previewSelectedMesh(),
+          "Explicit self-intersection repair did not publish a separate mesh");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty(), "Repaired surface could not be previewed as a solid");
+}
+void checkRestoreStock(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    auto* restore = window.findChild<QAction*>("actionRestoreInitialStock");
+    check(restore && !restore->isEnabled() && !window.restoreInitialStock(), "Empty restore entry");
+    check(window.initializeFileImport(plugin), "Restore plugin");
+    const auto stock = root + "/restore-stock.off", cutter = root + "/restore-cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(-1, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Restore stock");
+    finishPreview(window);
+    check(restore->isEnabled() && window.canRestoreInitialStock(), "Loaded stock not restorable");
+    check(window.subdividePreview(1), "Restore partition");
+    finishPreview(window);
+    check(window.importFile(cutter).status == GAFileStatus::Success && window.subtractSelectedMesh(), "Restore cutter");
+    finishPreview(window);
+    QCoreApplication::processEvents();
+    check(window.displayedMeshCount() == 7 && window.spatialOperandModel(), "Restore cut fixture");
+    const auto camera = window.spatialCameraMatrix();
+    const auto selection = window.findChild<QListWidget*>("importedMeshList")->currentRow();
+    restore->trigger();
+    check(window.spatialPreviewPending() && !window.restoreInitialStock(),
+          "Restore not exclusive");
+    window.findChild<QAction*>("actionReset")->trigger();
+    finishPreview(window);
+    check(window.displayedMeshCount() == 7 && window.spatialOperandModel(), "Stop did not cancel unpublished restore");
+    check(window.restoreInitialStock(), "Restore restart");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 1 && !window.spatialOperandModel() && window.spatialPreviewError().isEmpty(),
+          "Restore result missing");
+    check(window.artifactCount() == 2 && window.dataObjectCount() == 2 && window.spatialCameraMatrix() == camera,
+          "Restore changed imported artifacts or user camera");
+    check(window.findChild<QListWidget*>("importedMeshList")->currentRow() == selection, "Restore changed selection");
+    check(window.canRestoreInitialStock() && restore->isEnabled(), "Restore entry did not recover");
+}
+void checkStockPlacement(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Stock pose plugin");
+    const auto stock = root + "/stock-frame.off", cutter = root + "/world-cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(10, 11));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Stock pose load");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Stock pose partition");
+    finishPreview(window);
+    auto* action = window.findChild<QAction*>("actionSetStockPlacement");
+    check(action, "Stock pose menu missing");
+    bool seen = false;
+    QTimer::singleShot(0,
+                       [&]
+                       {
+                           auto* dialog = window.findChild<QDialog*>("spatialPlacementDialog");
+                           if (!dialog)
+                               return;
+                           seen = true;
+                           for (const auto* name : {"poseTranslationX", "poseTranslationY", "poseTranslationZ"})
+                               dialog->findChild<QDoubleSpinBox*>(name)->setValue(10);
+                           dialog->accept();
+                       });
+    action->trigger();
+    finishPreview(window);
+    check(seen && window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 8,
+          "Stock pose dialog changed parts");
+    check(window.importFile(cutter).status == GAFileStatus::Success && window.subtractSelectedMesh(),
+          "World static GUI cut");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 7,
+          "GUI cut ignored stock placement");
+    const auto output = root + QString::fromUtf8("/\u4e16\u754c stock.off");
+    check(window.exportSpatialMesh(output), "World partition export");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty(), "World partition export failed");
+    QFile file(output);
+    check(file.open(QIODevice::ReadOnly), "World stock file missing");
+    std::istringstream input(file.readAll().toStdString());
+    file.close();
+    std::string magic;
+    std::size_t vertices, faces, edges;
+    input >> magic >> vertices >> faces >> edges;
+    check(magic == "OFF" && vertices > 0, "World OFF malformed");
+    double lo = 100, hi = -100;
+    for (std::size_t i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        input >> x >> y >> z;
+        check(bool(input) && y >= 10 && y <= 12 && z >= 10 && z <= 12, "World OFF exported local coordinates");
+        lo = std::min(lo, x);
+        hi = std::max(hi, x);
+    }
+    check(lo == 10 && hi == 12 && window.displayedMeshCount() == 7, "World export transformed twice or changed parts");
+    check(window.artifactCount() == 2, "Stock export altered artifacts");
+    const auto camera = window.spatialCameraMatrix();
+    const auto tool = window.spatialOperandModel();
+    GASpatialPlacementSettings pose;
+    pose.translation = {10, 10, 10};
+    pose.rotationRadians = std::acos(-1.0) / 2;
+    check(window.setStockPlacement(pose), "Rotate cut stock");
+    for (bool repair : {false, true})
+    {
+        const auto unionPath = root + (repair ? "/world-repaired.off" : "/world-union.off");
+        saveOffFromMenu(window, repair ? "actionExportRepairedSpatialMesh" : "actionExportSpatialUnion", unionPath, repair);
+        check(!window.mergeSpatialPartitions(), "Merge accepted during union export");
+        finishPreview(window);
+        check(window.spatialMeshExportError().isEmpty() && window.displayedMeshCount() == 7 &&
+                  window.dataObjectCount() == 2 && window.artifactCount() == 2 && window.canRestoreInitialStock(),
+              "Union export failed or changed the scene");
+        QFile united(unionPath);
+        check(united.open(QIODevice::ReadOnly), "Missing union OFF");
+        std::istringstream solid(united.readAll().toStdString());
+        check((solid >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices && faces, "Invalid union OFF");
+        bool innerCorner = false;
+        constexpr double tolerance = 1e-8;
+        for (std::size_t i = 0; i < vertices; ++i)
+        {
+            double x, y, z;
+            check((solid >> x >> y >> z) && x >= 8 - tolerance && x <= 10 + tolerance && y >= 10 - tolerance &&
+                      y <= 12 + tolerance && z >= 10 - tolerance && z <= 12 + tolerance,
+                  "Union OFF ignored or repeated stock placement");
+            check(std::abs(x - 10) + std::abs(y - 10) + std::abs(z - 10) > tolerance, "Union restored the cut corner");
+            if (std::abs(x - 9) + std::abs(y - 11) + std::abs(z - 11) < tolerance)
+                innerCorner = true;
+        }
+        check(innerCorner, "Union lost the rotated cut");
+        geomart::GeometryArtistMain reader;
+        check(reader.initializeFileImport(plugin) && reader.importFile(unionPath).status == GAFileStatus::Success &&
+                  reader.previewSelectedMesh(), "Reopen union OFF");
+        finishPreview(reader);
+        check(reader.spatialPreviewError().isEmpty() && reader.displayedMeshCount() == 1, "Exported union is not solid");
+    }
+    pose.rotationRadians = 0;
+    check(window.setStockPlacement(pose), "Restore translation for merge");
+    auto* merge = window.findChild<QAction*>("actionMergeSpatialPartitions");
+    check(merge && window.findChild<QMenu*>("menuEdit")->actions().contains(merge), "Missing stock merge menu");
+    merge->trigger();
+    check(window.spatialPreviewPending() && !window.restoreInitialStock(), "Merge did not reserve the preview");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1 && window.canRestoreInitialStock() &&
+              window.spatialOperandModel() == tool && window.spatialCameraMatrix() == camera,
+          "Merge changed the tool, camera or restore point");
+    check(window.restoreInitialStock(), "Restore moved stock from the window");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1 && !window.spatialOperandModel(),
+          "Restore did not publish the original single body");
+    check(window.exportSpatialMesh(output), "Export restored stock");
+    finishPreview(window);
+    check(window.spatialMeshExportError().isEmpty() && file.open(QIODevice::ReadOnly), "Restored stock OFF missing");
+    std::istringstream restored(file.readAll().toStdString());
+    check((restored >> magic >> vertices >> faces >> edges) && magic == "OFF" && vertices == 8 && faces == 12,
+          "Restore exported an already cut or partitioned mesh");
+    unsigned corners = 0;
+    for (std::size_t i = 0; i < vertices; ++i)
+    {
+        double x, y, z;
+        check((restored >> x >> y >> z) && (x == 10 || x == 12) && (y == 10 || y == 12) && (z == 10 || z == 12),
+              "Restore lost the stock's current world pose");
+        corners |= 1u << ((x == 12) + 2 * (y == 12) + 4 * (z == 12));
+    }
+    check(corners == 0xff, "Restored OFF lost stock corners");
+}
 void checkMeshExport(const QString& plugin, const QString& root)
 {
     geomart::GeometryArtistMain window;
@@ -418,6 +887,34 @@ void checkMeshExport(const QString& plugin, const QString& root)
     geomart::GeometryArtistMain reader;
     check(reader.initializeFileImport(plugin), "Reader plugin initialization");
     check(reader.importFile(output).status == GAFileStatus::Success, "Partitioned result cannot be read");
+    GASpatialPlacementSettings farPose;
+    farPose.translation[0] = 1e20;
+    check(window.setStockPlacement(farPose) && window.exportSpatialMesh(output, true), "Submit far-placed union");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty() && exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes,
+          "Union collapsed at OFF precision replaced a previous export");
+    exported.close();
+    check(window.exportRepairedSpatialMesh(output, {}), "Submit repair after precision collapse");
+    finishPreview(window);
+    check(!window.spatialMeshExportError().isEmpty() && exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes,
+          "Failed repaired export replaced destination");
+    exported.close();
+    check(window.setStockPlacement({}), "Restore stock after rejected export");
+    GAMeshInputRepairOptions limited;
+    limited.maximumVertices = 1;
+    check(window.exportRepairedSpatialMesh(output, limited), "Submit budget-limited repair");
+    finishPreview(window);
+    check(window.spatialMeshExportError().contains("budget") && window.displayedMeshCount() == 7 &&
+              exported.open(QIODevice::ReadOnly) && exported.readAll() == bytes, "Repair ignored export options");
+    exported.close();
+    GAMeshInputRepairOptions invalidIterations;
+    invalidIterations.repairSelfIntersections = true;
+    invalidIterations.maximumSelfIntersectionIterations = 0;
+    check(window.exportRepairedSpatialMesh(output, invalidIterations), "Submit export with invalid iteration limit");
+    finishPreview(window);
+    check(window.spatialMeshExportError().contains("iteration") && exported.open(QIODevice::ReadOnly) &&
+              exported.readAll() == bytes, "Repaired export ignored the self-intersection iteration limit");
+    exported.close();
     check(window.exportSpatialMesh(root + "/missing/result.off"), "Async write failure not accepted");
     finishPreview(window);
     check(!window.spatialMeshExportError().isEmpty(), "Write failure lost diagnostic");
@@ -598,6 +1095,67 @@ void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
           "Solid missing from the viewport framebuffer");
 }
 
+void checkWorkflowSteps(const QString& directory, bool native)
+{
+    geomart::GeometryArtistMain window;
+    if (native)
+        window.show();
+    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    auto* empty = window.findChild<QLabel*>("workflowEmptyState");
+    check(viewport && empty, "Missing workflow viewport");
+    const auto select = [&](const char* name)
+    {
+        auto* button = window.findChild<QToolButton*>(name);
+        check(button, "Missing workflow step");
+        button->click();
+        check(button->isChecked(), "Workflow selection lost");
+    };
+    select("workflowToolpath");
+    check(!empty->isHidden() && window.displayedMeshCount() == 0, "Missing path displayed stale geometry");
+    const QString stock = directory + "/stock.off", cutter = directory + "/cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(-1, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Load stock");
+    finishPreview(window);
+    check(window.displayedMeshCount() == 0, "Stock publication replaced the selected toolpath");
+    select("workflowStock");
+    check(window.displayedMeshCount() == 1 && empty->isHidden(), "Initial stock missing");
+    check(window.importFile(cutter).status == GAFileStatus::Success, "Import cutter");
+    GAPoseCutSettings move;
+    move.rotationRadians = 0;
+    move.translationStep = .25;
+    check(window.runSelectedPoseCut(move), "Start sampled cuts");
+    select("workflowToolpath");
+    finishPreview(window);
+    const auto published = window.publishedPoseCount();
+    check(published == 5 && window.displayedMeshCount() == 1 && empty->isHidden(),
+          "Prepared toolpath missing after async publication");
+    QImage path;
+    if (native)
+    {
+        path = viewport->grabFramebuffer();
+        check(!path.isNull(), "Missing toolpath framebuffer");
+        const auto background = path.pixel(0, 0);
+        bool foundLine = false;
+        for (int y = 0; y < path.height() && !foundLine; ++y)
+            for (int x = 0; x < path.width() && !foundLine; ++x)
+                foundLine = path.pixel(x, y) != background;
+        check(foundLine, "Toolpath produced no visible pixels");
+    }
+    select("workflowCutter");
+    check(window.displayedMeshCount() == 1 && !window.spatialOperandModel(), "Cutter step showed the result overlay");
+    if (native)
+        check(viewport->grabFramebuffer() != path, "Cutter and toolpath have identical pixels");
+    select("workflowMachinedStock");
+    check(window.displayedMeshCount() && window.spatialOperandModel() && !window.spatialPreviewPending() &&
+              window.publishedPoseCount() == published, "Step selection changed cutting state");
+    check(window.previewSelectedMesh(), "Replace stock");
+    finishPreview(window);
+    select("workflowToolpath");
+    check(window.displayedMeshCount() == 0 && !empty->isHidden(), "Replacement retained the preceding plan");
+    select("workflowCutter");
+    check(window.displayedMeshCount() == 0, "Replacement retained the preceding cutter");
+}
 void checkBunnyEntry(const QString& directory, bool nativeWindow)
 {
     geomart::GeometryArtistMain window;
@@ -625,14 +1183,15 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
             auto* axes = dialog->findChild<QCheckBox*>("bunnyAxes");
             auto* cut = dialog->findChild<QCheckBox*>("bunnyCut");
             auto* angle = dialog->findChild<QDoubleSpinBox*>("bunnyAngle");
-            if (!(detail && depth && axes && cut && angle))
+            auto* precision = dialog->findChild<QCheckBox*>("bunnyQuantizeInput");
+            if (!(detail && depth && axes && cut && angle && precision))
             {
                 dialog->reject();
                 return;
             }
             defaults = detail->count() == 2 && detail->currentIndex() == 0 && depth->value() == 3 &&
                        depth->minimum() == 0 && depth->maximum() == 3 && axes->isChecked() && cut->isChecked() &&
-                       angle->value() == 5 && angle->minimum() == 1 && angle->maximum() == 90;
+                       precision->isChecked() && angle->value() == 5 && angle->minimum() == 1 && angle->maximum() == 90;
             axes->setChecked(false);
             dependencies = !cut->isEnabled() && !angle->isEnabled();
             axes->setChecked(true);
@@ -645,6 +1204,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
             angle->setValue(settings.rotationStepDegrees);
             cut->setChecked(settings.cutDuringReorientation);
             axes->setChecked(settings.threeAxes);
+            precision->setChecked(settings.quantizeInput);
             if (accept)
                 dialog->accept();
             else
@@ -696,6 +1256,17 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
         const auto bunny = gaReadDemoReplay(readDemoFile(replay).toStdString());
         check(bunny.metadata.scenario == "bunny" && bunny.motion.operations.size() == std::size_t(json.value("planned").toInt()),
               "Stopped Bunny replay lost the unexecuted suffix");
+        const auto coordinate = settings.quantizeInput ? GAMeshCarvingPolicy::DefaultCoordinateDenominator : 0u;
+        const auto quaternion = settings.quantizeInput ? GAMeshCarvingPolicy::DefaultQuaternionDenominator : 0u;
+        const auto params = demo.value("parameters").toObject();
+        check(bunny.stockPrecision == GAGeometryInputPrecision{coordinate} &&
+                  bunny.motion.sourcePrecision == GAGeometryInputPrecision{coordinate} &&
+                  bunny.motion.posePrecision == ga::coordinates::PoseInputPrecision{coordinate, quaternion} &&
+                  params.value("stock_input_denominator").toInteger(-1) == coordinate &&
+                  params.value("operand_input_denominator").toInteger(-1) == coordinate &&
+                  params.value("translation_input_denominator").toInteger(-1) == coordinate &&
+                  params.value("quaternion_input_denominator").toInteger(-1) == quaternion,
+              "Bunny menu precision differs from the saved recipe or run report");
         return json.value("planned").toInt();
     };
     const int coarse = prefix({0, 1, true, true, 90});
@@ -705,7 +1276,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
     // The coarse preset uses 21 layers, each with three axis passes. Each turn is at most 180 degrees.
     check(coarse > withoutTurns && coarse - withoutTurns <= 2 * (21 * 3 - 1),
           "Disabling turn cuts or changing the maximum angle did not affect the plan");
-    const int fine = prefix({1, 0, false, false, 5});
+    const int fine = prefix({1, 0, false, false, 5, false});
     check(fine > coarse && fine < 27000 && window.displayedMeshCount() == 1,
           "Fine fixed-Z settings did not reach the planner");
     std::cout << "Bunny planned operations: coarse with turns " << coarse << ", without turns " << withoutTurns
@@ -871,6 +1442,13 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
 #ifdef GA_APP_SPATIAL_PREVIEW
     auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
     check(viewport, "RHI viewport missing");
+    auto* workspace = window.findChild<QSplitter*>("spatialWorkspace");
+    auto* toolbar = window.findChild<QToolBar*>("geometryToolBar");
+    auto* open = window.findChild<QAction*>("actionopen_file");
+    check(workspace && workspace->orientation() == Qt::Horizontal && workspace->count() == 2 &&
+              workspace->widget(0)->isAncestorOf(list) && workspace->widget(1) == viewport,
+          "Expected geometry inputs beside the live viewport");
+    check(toolbar && toolbar->actions().contains(open), "Toolbar lost the mesh import action");
     const auto stock = root + "/stock.off", cutter = root + "/cutter.off";
     fixture(stock, cubeOff(0, 2));
     fixture(cutter, cubeOff(-1, 1));
@@ -928,6 +1506,16 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(fitAction && fitAction->shortcutContext() == Qt::WidgetWithChildrenShortcut, "Missing scoped fit shortcut");
     fitAction->trigger();
     check(window.spatialCameraMatrix() == orbited, "Fit did not restore framing with the current orbit");
+    auto* panTool = window.findChild<QAction*>("actionPanTool");
+    auto* orbitTool = window.findChild<QAction*>("actionOrbitTool");
+    check(panTool && orbitTool && orbitTool->isChecked() && toolbar->actions().contains(fitAction),
+          "Missing camera tools or shared fit action");
+    panTool->trigger();
+    drag(Qt::LeftButton, Qt::NoModifier);
+    check(panTool->isChecked() && !orbitTool->isChecked() && window.spatialCameraMatrix() == panned,
+          "Pan tool did not match Shift-drag");
+    orbitTool->trigger();
+    fitAction->trigger();
     QApplication::sendEvent(viewport, &wheel);
     QKeyEvent fitKey(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier);
     QApplication::sendEvent(viewport, &fitKey);
@@ -1125,6 +1713,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (application.arguments().contains("--workflow-steps"))
+        {
+            checkWorkflowSteps(temporary.path(), application.arguments().contains("--native-preview"));
+            return 0;
+        }
         if (application.arguments().contains("--demo-report"))
         {
             checkDemoReport(temporary.path());
@@ -1166,6 +1759,11 @@ int main(int argc, char* argv[])
 #ifdef GA_APP_SPATIAL_PREVIEW
             checkNonCuttingPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkHelicalEntry(QString::fromUtf8(argv[1]), temporary.path());
+            checkPositionedExport(QString::fromUtf8(argv[1]), temporary.path());
+            checkRepairEntry(QString::fromUtf8(argv[1]), temporary.path());
+            checkSelfIntersectionRepair(QString::fromUtf8(argv[1]), temporary.path());
+            checkRestoreStock(QString::fromUtf8(argv[1]), temporary.path());
+            checkStockPlacement(QString::fromUtf8(argv[1]), temporary.path());
             checkMeshExport(QString::fromUtf8(argv[1]), temporary.path());
 #endif
             // Repeat construction/import/destruction to exercise plugin ownership order.

@@ -57,7 +57,18 @@ class Backend : public IGASpatialGeometryBackend
 public:
     std::shared_ptr<Gate> gate;
     std::shared_ptr<Shape> shape = std::make_shared<Shape>();
-    mutable std::atomic<unsigned> imports = 0;
+    mutable std::atomic<unsigned> imports = 0, unions = 0;
+    bool failUnion = false;
+    GASpatialGeometryResult unite(std::span<const GASpatialGeometry>) const override
+    {
+        require(std::this_thread::get_id() != owner, "Union ran on owner");
+        ++unions;
+        if (gate)
+            gate->block();
+        if (failUnion)
+            return {GAGeometryStatus::Failed, {}, "Injected union failure"};
+        return {GAGeometryStatus::Success, shape, {}};
+    }
     const std::thread::id owner = std::this_thread::get_id();
     GASpatialGeometryResult importGeometry(const GADataObject&) const override
     {
@@ -144,6 +155,90 @@ void scheduler()
     drain(display);
     require(display.frame().meshes.size() == 2, "Scheduler could not resume after clear");
 }
+void restoreStock()
+{
+    auto backend = std::make_shared<Backend>();
+    GASpatialPreviewSession preview(backend);
+    auto data = std::make_shared<GAMeshDataObject>();
+    require(!preview.hasInitialStock() && !preview.restoreInitialStock(), "Restore without a successful load");
+    require(preview.load(data, {4}), "Submit precision to a backend without quantization");
+    drain(preview);
+    require(!preview.error().empty() && backend->imports == 0 && !preview.hasInitialStock(),
+            "Unsupported grid silently imported stock");
+    require(preview.load(data, {}), "Submit binary64 stock to an existing backend");
+    drain(preview);
+    auto initial = backend->shape;
+    const auto imports = backend->imports.load();
+    backend->shape = std::make_shared<Shape>();
+    backend->shape->fail = true;
+    require(preview.load(data), "Rejected-display replacement fixture");
+    drain(preview);
+    require(preview.hasInitialStock() && preview.restoreInitialStock(), "Failed replacement lost restore point");
+    require(!preview.restoreInitialStock() && !preview.load(data), "Busy restore accepted mutation");
+    drain(preview);
+    require(preview.error().empty() && backend->imports == imports + 1, "Restore reimported neutral data");
+    auto displayed = preview.frame().meshes.front().geometry;
+    // Fault injection affects export only; no mutable real native geometry is used by this fixture.
+    initial->fail = true;
+    require(preview.restoreInitialStock(), "Failing restore request");
+    drain(preview);
+    require(!preview.error().empty() && preview.frame().meshes.front().geometry == displayed &&
+                preview.hasInitialStock(),
+            "Failed restore replaced scene or discarded restore point");
+    initial->fail = false;
+    initial->gate = std::make_shared<Gate>();
+    require(preview.restoreInitialStock(), "Gated restore");
+    preview.poll();
+    preview.poll(); // First poll captures; the next starts private export.
+    require(initial->gate->entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "Restore export not background");
+    preview.cancel();
+    initial->gate->release.set_value();
+    drain(preview);
+    require(preview.frame().meshes.front().geometry == displayed, "Cancelled restore published a frame");
+    initial->gate.reset();
+    require(preview.restoreInitialStock(), "Restore recovery");
+    drain(preview);
+    require(preview.error().empty() && backend->imports == imports + 1, "Restore recovery reimported source");
+}
+void mergeFailure()
+{
+    auto backend = std::make_shared<Backend>();
+    GASpatialPreviewSession preview(backend);
+    require(preview.load(std::make_shared<GAMeshDataObject>()), "Merge mock load");
+    drain(preview);
+    const auto displayed = preview.frame().meshes.front().geometry;
+    const auto imports = backend->imports.load();
+    backend->failUnion = true;
+    require(preview.mergePartitions(), "Failing merge submission");
+    drain(preview);
+    require(!preview.error().empty() && preview.frame().meshes.front().geometry == displayed, "Failed union published");
+    backend->failUnion = false;
+    backend->shape = std::make_shared<Shape>();
+    backend->shape->fail = true;
+    require(preview.mergePartitions(), "Failing union display submission");
+    drain(preview);
+    require(!preview.error().empty() && preview.frame().meshes.front().geometry == displayed,
+            "Failed merge display replaced scene");
+    backend->shape->fail = false;
+    backend->gate = std::make_shared<Gate>();
+    require(preview.mergePartitions(), "Held union submission");
+    preview.poll();
+    require(backend->gate->entered.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready,
+            "Union did not start on worker");
+    preview.cancel();
+    backend->gate->release.set_value();
+    drain(preview);
+    require(preview.frame().meshes.front().geometry == displayed, "Cancelled running union published");
+    backend->gate.reset();
+    require(preview.mergePartitions(), "Union restart");
+    drain(preview);
+    require(preview.error().empty() && backend->imports == imports && preview.hasInitialStock(),
+            "Union reimported double or lost restore baseline");
+    require(preview.restoreInitialStock(), "Union restore fixture");
+    drain(preview);
+    require(preview.error().empty(), "Union changed restoration source");
+}
 void previewCancellation()
 {
     auto backend = std::make_shared<Backend>();
@@ -196,6 +291,8 @@ int main()
     try
     {
         scheduler();
+        mergeFailure();
+        restoreStock();
         previewCancellation();
     }
     catch (const std::exception& e)

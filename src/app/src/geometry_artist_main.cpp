@@ -15,6 +15,9 @@
 #include "GABunnyDemoController.h"
 #include "GADemoReplayAssembly.h"
 #include "GADemoReplayWorkflow.h"
+#include "GACgalMeshInputRepairer.h"
+#include "GAQtMeshRepairDialog.h"
+#include "GAMeshRepairSession.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GAOrbitCamera.h"
@@ -23,10 +26,12 @@
 #include "GAQtSpatialMeshExport.h"
 #include "GAQtHelicalMeshDialog.h"
 #include "GAQtSpatialPlacementDialog.h"
+#include <QScopeGuard>
 #include "GAQtRhiMeshWidget.h"
 #include "GASpatialPreviewSession.h"
 #include "GASphereDemoController.h"
 #include "GASpatialPoseReportWriter.h"
+#include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
@@ -34,6 +39,10 @@
 #include <QFormLayout>
 #include <QSpinBox>
 #include <QSaveFile>
+#include <QSplitter>
+#include <QToolBar>
+#include <QToolButton>
+#include <QVBoxLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -54,6 +63,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QStringList>
@@ -119,6 +129,7 @@ public:
 #ifdef GA_APP_SPATIAL_PREVIEW
     std::shared_ptr<std::atomic<bool>> closing = std::make_shared<std::atomic<bool>>(false);
     std::shared_ptr<std::atomic<bool>> posted = std::make_shared<std::atomic<bool>>(false);
+    std::unique_ptr<GAMeshRepairSession> repair;
     std::unique_ptr<GAHelicalMeshSession> helical;
     std::unique_ptr<GAQtSpatialMeshExport> meshExport;
     std::unique_ptr<GASpatialPreviewSession> preview;
@@ -130,10 +141,35 @@ public:
     std::unique_ptr<GASphereDemoController> sphereDemo;
     // Controllers own their report for the lifetime of the window.
     const IGADemoRun* lastDemo = nullptr;
+    void publishMesh(std::unique_ptr<GAMeshDataObject> mesh, const char* name, const QString& summary,
+                     const QString& tooltip)
+    {
+        auto item = std::make_unique<QListWidgetItem>(summary);
+        item->setToolTip(tooltip);
+        const auto handle = data.registe(std::move(mesh));
+        auto releaseData = qScopeGuard([&] { (void)data.release(handle); });
+        const auto artifact = artifacts.create(GAArtifactType::Mesh, name, "application/x-geometry-artist-data", handle);
+        if (artifact == GAInvalidArtifactId)
+            throw std::runtime_error("Cannot publish mesh artifact");
+        auto removeArtifact = qScopeGuard([&] { (void)artifacts.remove(artifact); });
+        item->setData(Qt::UserRole, QVariant::fromValue(static_cast<qulonglong>(artifact)));
+        importedMeshes->addItem(item.get());
+        auto* published = item.release();
+        removeArtifact.dismiss();
+        releaseData.dismiss();
+        importedMeshes->setCurrentItem(published);
+    }
+
     QAction* showOperand = nullptr;
-    GAOrbitCamera camera;
+    QAction* restoreStock = nullptr;
+    GASpatialWorkflowStep step = GASpatialWorkflowStep::MachinedStock;
+    GAOrbitCamera camera, inputCamera;
+    GAOrbitCamera& activeCamera() { return step == GASpatialWorkflowStep::MachinedStock ? camera : inputCamera; }
+    std::weak_ptr<const ga::render::MeshGeometry> framedInput;
+    QLabel* emptyStep = nullptr;
     QPointF dragPosition;
     Qt::MouseButton dragButton = Qt::NoButton;
+    QAction* panTool = nullptr;
     bool panDrag = false;
     bool fitNextPublication = false;
     QProgressBar* poseProgress = nullptr;
@@ -163,6 +199,7 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->repair.reset();
     impl_->helical.reset();
     impl_->meshExport.reset(); // Join before the file service shuts down.
     impl_->replayDemo.reset();
@@ -182,31 +219,85 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 void geomart::GeometryArtistMain::treatGUI()
 {
 #ifdef GA_APP_MESH_IMPORT
-#ifdef GA_APP_SPATIAL_PREVIEW
-    auto* note = new QLabel(tr("Open meshes, select a closed solid, then choose File → Preview selected solid."), this);
-#else
-    auto* note =
-        new QLabel(tr("Imported meshes are stored in the workbench. Spatial preview is disabled in this build."), this);
-#endif
-    note->setWordWrap(true);
-    ui_->verticalLayout->addWidget(note);
     impl_->importedMeshes = new QListWidget(this);
     impl_->importedMeshes->setObjectName("importedMeshList");
+#ifndef GA_APP_SPATIAL_PREVIEW
+    auto* note =
+        new QLabel(tr("Imported meshes are stored in the workbench. Spatial preview is disabled in this build."), this);
+    note->setWordWrap(true);
+    ui_->verticalLayout->addWidget(note);
     ui_->verticalLayout->addWidget(impl_->importedMeshes);
 #endif
+#endif
 #ifdef GA_APP_SPATIAL_PREVIEW
-    constexpr int ImportListMaximumHeight = 140;
+    constexpr int SidebarWidth = 192;
     constexpr int ViewportMinimumHeight = 280;
-    impl_->importedMeshes->setMaximumHeight(ImportListMaximumHeight);
+    auto* workspace = new QSplitter(Qt::Horizontal, this);
+    workspace->setObjectName("spatialWorkspace");
+    workspace->setChildrenCollapsible(false);
+    auto* sidebar = new QWidget(workspace);
+    auto* panel = new QVBoxLayout(sidebar);
+    panel->addWidget(new QLabel(tr("Workflow"), sidebar));
+    auto* stepList = new QWidget(sidebar);
+    auto* rows = new QVBoxLayout(stepList);
+    rows->setContentsMargins(0, 0, 0, 0);
+    constexpr int StepSpacing = 2;
+    rows->setSpacing(StepSpacing);
+    stepList->setStyleSheet(QStringLiteral(
+        "QToolButton { background: transparent; border: 0; border-left: 2px solid transparent; padding: 3px 8px; }"
+        "QToolButton:hover { background: palette(alternate-base); }"
+        "QToolButton:checked { background: #3d3129; color: #ffb17a; border-left-color: #ff9c56; }"
+        "QToolButton:focus { outline: 1px dotted palette(text); }"));
+    panel->addWidget(stepList);
+    auto* steps = new QButtonGroup(stepList);
+    const auto addStep = [&](GASpatialWorkflowStep step, const QString& label, const char* name)
+    {
+        auto* button = new QToolButton(stepList);
+        button->setObjectName(name);
+        button->setText(label);
+        button->setCheckable(true);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        steps->addButton(button);
+        button->setChecked(step == impl_->step);
+        rows->addWidget(button);
+        connect(button, &QToolButton::clicked, this, [this, step]
+        {
+            if (impl_->step == step)
+                return;
+            impl_->step = step;
+            impl_->framedInput.reset();
+            refreshSpatialFrame();
+        });
+    };
+    addStep(GASpatialWorkflowStep::Stock, tr("Stock"), "workflowStock");
+    addStep(GASpatialWorkflowStep::Cutter, tr("Cutter"), "workflowCutter");
+    addStep(GASpatialWorkflowStep::Toolpath, tr("Toolpath"), "workflowToolpath");
+    addStep(GASpatialWorkflowStep::MachinedStock, tr("Machined Stock"), "workflowMachinedStock");
+    panel->addWidget(new QLabel(tr("Input Meshes"), sidebar));
+    panel->addWidget(impl_->importedMeshes, 1);
+    auto* previewStock = new QToolButton(sidebar);
+    previewStock->setDefaultAction(ui_->actionChangeTarget);
+    panel->addWidget(previewStock);
+    workspace->addWidget(sidebar);
+    workspace->addWidget(impl_->viewport);
+    workspace->setStretchFactor(0, 0);
+    workspace->setStretchFactor(1, 1);
+    workspace->setSizes({SidebarWidth, width() - SidebarWidth});
+    ui_->verticalLayout_2->setContentsMargins(0, 0, 0, 0);
+    ui_->verticalLayout->addWidget(workspace);
     impl_->viewport->setObjectName("spatialPreviewViewport");
     impl_->viewport->setMinimumHeight(ViewportMinimumHeight);
+    impl_->emptyStep = new QLabel(impl_->viewport);
+    impl_->emptyStep->setObjectName("workflowEmptyState");
+    impl_->emptyStep->setAttribute(Qt::WA_TransparentForMouseEvents);
+    impl_->emptyStep->move(12, 10);
+    impl_->emptyStep->hide();
     impl_->viewport->setFocusPolicy(Qt::StrongFocus);
     impl_->viewport->installEventFilter(this);
-    impl_->viewport->setToolTip(tr("Drag to orbit, Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
+    impl_->viewport->setToolTip(tr("Drag with the selected camera tool. Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
     ga::render::MeshBatchPolicy batching;
     batching.enabled = true;
     impl_->viewport->setBatchPolicy(batching);
-    ui_->verticalLayout->addWidget(impl_->viewport, 1);
     const auto closing = impl_->closing, posted = impl_->posted;
     // Workers only post events; flags and receiver outlive join, with no worker reads of GUI/Impl state.
     auto wakeup = [this, closing, posted]
@@ -223,13 +314,15 @@ void geomart::GeometryArtistMain::treatGUI()
             },
             Qt::QueuedConnection);
     };
+    auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
-        std::make_shared<GACgalSpatialGeometryAdapter>(), GASpatialSessionPolicy{}, wakeup,
-        std::make_shared<GACgalSpatialMotionAdapter>(), GASpatialPreviewDisplayPolicy{.prepareOperand = true});
+        geometry, GASpatialSessionPolicy{}, wakeup, motion, GASpatialPreviewDisplayPolicy{.prepareOperand = true, .prepareWorkflowViews = true});
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
+    impl_->repair = std::make_unique<GAMeshRepairSession>(std::make_shared<GACgalMeshInputRepairer>(), wakeup);
     impl_->helical = std::make_unique<GAHelicalMeshSession>(std::make_shared<GACgalSpatialGeometryAdapter>(), wakeup);
-    impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup);
+    impl_->meshExport = std::make_unique<GAQtSpatialMeshExport>(impl_->files, wakeup, motion, geometry);
     impl_->replayDemo = std::make_unique<GACuttingDemoController>(*impl_->preview, wakeup);
     impl_->bunnyDemo = std::make_unique<GABunnyDemoController>(*impl_->preview, wakeup);
     impl_->randomDemo = std::make_unique<GARandomDemoController>(*impl_->preview, std::move(wakeup));
@@ -238,11 +331,16 @@ void geomart::GeometryArtistMain::treatGUI()
     impl_->poseProgress->setObjectName("poseCutProgress");
     impl_->poseProgress->hide();
     statusBar()->addPermanentWidget(impl_->poseProgress);
+    refreshSpatialFrame();
 #endif
 }
 
 void geomart::GeometryArtistMain::treatMenu()
 {
+    ui_->menubar->setStyleSheet(QStringLiteral(
+        "QMenuBar { background: palette(window); border: 0; padding: 0 3px; spacing: 1px; }"
+        "QMenuBar::item { background: transparent; padding: 3px 7px; border-radius: 3px; }"
+        "QMenuBar::item:selected { background: palette(midlight); color: palette(window-text); }"));
 #ifdef GA_APP_MESH_IMPORT
     ui_->actionopen_file->setText(tr("&Open Mesh..."));
     ui_->actionopen_file->setShortcut(QKeySequence::Open);
@@ -276,6 +374,40 @@ void geomart::GeometryArtistMain::treatAction()
             {
                 refreshSpatialFrame();
             });
+    impl_->restoreStock = new QAction(tr("Restore initial stock"), this);
+    impl_->restoreStock->setObjectName("actionRestoreInitialStock");
+    impl_->restoreStock->setToolTip(tr("Restore the original stock as one uncut body at its current pose."));
+    impl_->restoreStock->setEnabled(false);
+    ui_->menuEdit->addAction(impl_->restoreStock);
+    connect(impl_->restoreStock, &QAction::triggered, this,
+            [this]
+            {
+                (void)restoreInitialStock();
+            });
+    connect(ui_->menuEdit, &QMenu::aboutToShow, this, [this]
+    {
+        impl_->restoreStock->setEnabled(canRestoreInitialStock());
+    });
+    auto* merge = new QAction(tr("Merge current partitions"), this);
+    merge->setObjectName("actionMergeSpatialPartitions");
+    merge->setToolTip(tr("Compute an exact union in the background, replacing partitions with one body on success."));
+    ui_->menuEdit->addAction(merge);
+    connect(merge, &QAction::triggered, this,
+            [this]
+            {
+                (void)mergeSpatialPartitions();
+            });
+    auto* stockPlacement = new QAction(tr("Set stock placement..."), this);
+    stockPlacement->setObjectName("actionSetStockPlacement");
+    ui_->menuEdit->addAction(stockPlacement);
+    connect(stockPlacement, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending())
+                    return;
+                if (const auto settings = gaRequestSpatialPlacement(this, true))
+                    (void)setStockPlacement(*settings);
+            });
     const auto addPlacement = [this](const QString& title, const char* name, bool reuse)
     {
         auto* action = new QAction(title, this);
@@ -292,6 +424,25 @@ void geomart::GeometryArtistMain::treatAction()
     };
     addPlacement(tr("Position selected operand (no cutting)..."), "actionPositionSelectedOperand", false);
     addPlacement(tr("Reposition current operand (no cutting)..."), "actionRepositionOperand", true);
+    auto* subtractPositioned = new QAction(tr("Subtract positioned operand once"), this);
+    subtractPositioned->setObjectName("actionSubtractPositionedOperand");
+    ui_->menuEdit->addAction(subtractPositioned);
+    connect(subtractPositioned, &QAction::triggered, this,
+            [this]
+            {
+                (void)subtractPositionedOperand();
+            });
+    auto* repair = new QAction(tr("Repair selected mesh..."), this);
+    repair->setObjectName("actionRepairSelectedMesh");
+    ui_->menuEdit->addAction(repair);
+    connect(repair, &QAction::triggered, this,
+            [this]
+            {
+                if (spatialPreviewPending() || !impl_->importedMeshes->currentItem())
+                    return;
+                if (const auto options = gaRequestMeshRepair(this, false))
+                    (void)repairSelectedMesh(*options);
+            });
     auto* helix = new QAction(tr("Generate helical mesh..."), this);
     helix->setObjectName("actionGenerateHelicalMesh");
     ui_->menuEdit->addAction(helix);
@@ -303,21 +454,69 @@ void geomart::GeometryArtistMain::treatAction()
                 if (const auto request = gaRequestHelicalMesh(this))
                     (void)generateHelicalMesh(*request);
             });
-    auto* exportMesh = new QAction(tr("Export current result mesh..."), this);
-    exportMesh->setObjectName("actionExportSpatialMesh");
-    ui_->menuFile->addAction(exportMesh);
-    connect(exportMesh, &QAction::triggered, this,
+    const auto addStockExport = [this](const QString& title, const char* name, bool unite)
+    {
+        auto* action = new QAction(title, this);
+        action->setObjectName(name);
+        ui_->menuFile->addAction(action);
+        connect(action, &QAction::triggered, this, [this, title, unite]
+        {
+            if (!impl_->ready || spatialPreviewPending())
+                return;
+            QFileDialog dialog(this, title);
+            dialog.setAcceptMode(QFileDialog::AcceptSave);
+            dialog.setNameFilter(tr("OFF mesh (*.off)"));
+            dialog.setDefaultSuffix("off");
+            if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                (void)exportSpatialMesh(dialog.selectedFiles().front(), unite);
+        });
+    };
+    addStockExport(tr("Export partition meshes (internal faces retained)..."), "actionExportSpatialMesh", false);
+    addStockExport(tr("Export unified result mesh..."), "actionExportSpatialUnion", true);
+    auto* exportRepaired = new QAction(tr("Export repaired unified mesh..."), this);
+    exportRepaired->setObjectName("actionExportRepairedSpatialMesh");
+    ui_->menuFile->addAction(exportRepaired);
+    connect(exportRepaired, &QAction::triggered, this,
             [this]
             {
-                if (spatialPreviewPending())
+                if (!impl_->ready || spatialPreviewPending())
                     return;
-                QFileDialog dialog(this, tr("Export result (partition boundaries retained)"));
+                const auto options = gaRequestMeshRepair(this);
+                if (!options)
+                    return;
+                QFileDialog dialog(this, tr("Export repaired unified mesh"));
                 dialog.setAcceptMode(QFileDialog::AcceptSave);
                 dialog.setNameFilter(tr("OFF mesh (*.off)"));
                 dialog.setDefaultSuffix("off");
                 if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
-                    (void)exportSpatialMesh(dialog.selectedFiles().front());
+                    (void)exportRepairedSpatialMesh(dialog.selectedFiles().front(), *options);
             });
+    const auto addOperandExport = [this](const QString& title, const char* name, bool positioned)
+    {
+        auto* action = new QAction(title, this);
+        action->setObjectName(name);
+        ui_->menuFile->addAction(action);
+        connect(action, &QAction::triggered, this, [this, title, positioned]
+        {
+            if (!impl_->ready || spatialPreviewPending())
+                return;
+            const auto snapshot = positioned ? impl_->preview->capturePositionedOperand() : impl_->preview->captureOperand();
+            if (!snapshot)
+            {
+                statusBar()->showMessage(positioned ? tr("No positioned operand is available.")
+                                                    : tr("No cutting step has been published."));
+                return;
+            }
+            QFileDialog dialog(this, title);
+            dialog.setAcceptMode(QFileDialog::AcceptSave);
+            dialog.setNameFilter(tr("OFF mesh (*.off)"));
+            dialog.setDefaultSuffix("off");
+            if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                (void)exportSpatialOperand(dialog.selectedFiles().front(), positioned);
+        });
+    };
+    addOperandExport(tr("Export positioned operand..."), "actionExportPositionedOperand", true);
+    addOperandExport(tr("Export operand at last published cut pose..."), "actionExportSpatialOperand", false);
     auto* demoReport = new QAction(tr("Export last demo report..."), this);
     demoReport->setObjectName("actionExportDemoReport");
     ui_->menuFile->addAction(demoReport);
@@ -527,6 +726,14 @@ void geomart::GeometryArtistMain::treatAction()
                 angle.setValue(defaults.rotationStepDegrees);
                 angle.setSuffix(tr(" degrees"));
                 layout.addRow(tr("Maximum rotation step"), &angle);
+                QCheckBox precision;
+                precision.setObjectName("bunnyQuantizeInput");
+                precision.setChecked(defaults.quantizeInput);
+                precision.setToolTip(tr("Round stock and tool coordinates and pose translations to 1/%1, "
+                                        "and quaternion components to 1/%2. Clear to retain binary64 input.")
+                                         .arg(GAMeshCarvingPolicy::DefaultCoordinateDenominator)
+                                         .arg(GAMeshCarvingPolicy::DefaultQuaternionDenominator));
+                layout.addRow(tr("Use fixed input precision"), &precision);
                 const auto updateTurnControls = [&]
                 {
                     cut.setEnabled(axes.isChecked());
@@ -541,7 +748,7 @@ void geomart::GeometryArtistMain::treatAction()
                 if (dialog.exec() == QDialog::Accepted)
                     (void)runBunnyDemo({static_cast<unsigned>(detail.currentIndex()),
                                         static_cast<unsigned>(depth.value()), axes.isChecked(), cut.isChecked(),
-                                        angle.value()});
+                                        angle.value(), precision.isChecked()});
             });
     auto* sphere = new QAction(tr("Run Sphere demo..."), this);
     sphere->setObjectName("actionRunSphereDemo");
@@ -567,7 +774,7 @@ void geomart::GeometryArtistMain::treatAction()
                 if (ok)
                     (void)runSphereDemo(static_cast<unsigned>(level), static_cast<unsigned>(depth));
             });
-    auto* fit = new QAction(tr("Fit preview"), impl_->viewport);
+    auto* fit = new QAction(tr("Fit All"), impl_->viewport);
     fit->setObjectName("actionFitSpatialPreview");
     fit->setShortcut(QKeySequence(Qt::Key_F));
     fit->setShortcutContext(Qt::WidgetWithChildrenShortcut);
@@ -578,10 +785,46 @@ void geomart::GeometryArtistMain::treatAction()
             {
                 (void)applySpatialViewCommand({GAViewCommandType::FitAll});
             });
+    auto* toolbar = addToolBar(tr("Geometry"));
+    toolbar->setObjectName("geometryToolBar");
+    toolbar->setMovable(false);
+    toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    toolbar->setStyleSheet(QStringLiteral(
+        "QToolBar { background: palette(window); border: 0; border-bottom: 1px solid palette(midlight);"
+        " spacing: 2px; padding: 0; }"
+        "QToolBar::separator { background: transparent; width: 6px; }"
+        "QToolButton { background: transparent; border: 0; border-bottom: 2px solid transparent;"
+        " margin: 0; padding: 2px 7px; }"
+        "QToolButton:enabled:hover { background: palette(midlight); }"
+        "QToolButton:pressed, QToolButton:focus { background: palette(highlight); color: palette(highlighted-text); }"
+        "QToolButton:checked { border-bottom-color: #ff9c56; }"));
+    toolbar->addAction(ui_->actionopen_file);
+    toolbar->addSeparator();
+    auto* cameraTools = new QActionGroup(toolbar);
+    auto* orbit = toolbar->addAction(tr("Orbit"));
+    orbit->setObjectName("actionOrbitTool");
+    impl_->panTool = toolbar->addAction(tr("Pan"));
+    impl_->panTool->setObjectName("actionPanTool");
+    for (auto* tool : {orbit, impl_->panTool})
+    {
+        tool->setCheckable(true);
+        cameraTools->addAction(tool);
+    }
+    orbit->setChecked(true);
+    toolbar->addAction(fit);
+    toolbar->addSeparator();
+    toolbar->addAction(tr("Zoom Out"), this, [this] { (void)applySpatialViewCommand({GAViewCommandType::Zoom, 0, 0, -1}); });
+    toolbar->addAction(tr("Zoom In"), this, [this] { (void)applySpatialViewCommand({GAViewCommandType::Zoom, 0, 0, 1}); });
     connect(ui_->actionChangeTarget, &QAction::triggered, this, [this] { (void)previewSelectedMesh(); });
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
+                if (impl_->repair->pending())
+                {
+                    impl_->repair->cancel();
+                    statusBar()->showMessage(tr("Mesh repair cancelled."));
+                    return;
+                }
                 if (impl_->helical->pending())
                 {
                     impl_->helical->cancel();
@@ -729,6 +972,8 @@ QString geomart::GeometryArtistMain::fileImportError() const
 GAImportResult geomart::GeometryArtistMain::importFile(const QString& filePath)
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
+    if (impl_->repair->pending())
+        return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Mesh repair is in progress"};
     if (impl_->helical->pending())
         return {GAFileStatus::Unsupported, GAInvalidArtifactId, "Helical mesh generation is in progress"};
     if (impl_->meshExport->pending())
@@ -845,6 +1090,7 @@ bool geomart::GeometryArtistMain::subdividePreview(unsigned depth)
 }
 void geomart::GeometryArtistMain::pumpSpatialPreview()
 {
+    const auto updateRestore = qScopeGuard([this] { impl_->restoreStock->setEnabled(canRestoreInitialStock()); });
     try
     {
         if (impl_->meshExport->pending())
@@ -852,8 +1098,35 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             impl_->meshExport->poll();
             if (!impl_->meshExport->pending())
                 statusBar()->showMessage(impl_->meshExport->error().isEmpty()
-                                             ? tr("Result mesh exported.")
-                                             : tr("Result export failed: %1").arg(impl_->meshExport->error()));
+                                             ? tr("Mesh exported.")
+                                             : tr("Mesh export failed: %1").arg(impl_->meshExport->error()));
+            return;
+        }
+        if (impl_->repair->pending())
+        {
+            impl_->repair->poll();
+            if (impl_->repair->pending())
+                return;
+            if (auto mesh = impl_->repair->takeMesh())
+            {
+                const auto& report = impl_->repair->report();
+                const auto summary = tr("Repaired mesh — %1 vertices, %2 triangles")
+                                         .arg(static_cast<qulonglong>(report.outputVertices))
+                                         .arg(static_cast<qulonglong>(report.outputTriangles));
+                impl_->publishMesh(std::move(mesh), "Repaired mesh", summary,
+                                   tr("Select to preview or use as an operand."));
+                statusBar()->showMessage(tr("Repair: %1 merged vertices, %2 degenerate and %3 duplicate triangles "
+                                            "removed; %4 holes filled. Stock unchanged.")
+                                             .arg(static_cast<qulonglong>(report.mergedVertices))
+                                             .arg(static_cast<qulonglong>(report.removedDegenerateTriangles))
+                                             .arg(static_cast<qulonglong>(report.removedDuplicateTriangles))
+                                             .arg(static_cast<qulonglong>(report.filledHoles)));
+            }
+            else
+                statusBar()->showMessage(
+                    impl_->repair->status() == GAGeometryStatus::Cancelled
+                        ? tr("Mesh repair cancelled.")
+                        : tr("Mesh repair failed: %1").arg(QString::fromStdString(impl_->repair->error())));
             return;
         }
         if (impl_->helical->pending())
@@ -864,27 +1137,11 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             if (auto mesh = impl_->helical->takeMesh())
             {
                 const auto& report = impl_->helical->report();
-                const auto handle = impl_->data.registe(std::move(mesh));
-                GAArtifactId artifact = GAInvalidArtifactId;
-                try
-                {
-                    artifact = impl_->artifacts.create(GAArtifactType::Mesh, "Helical mesh",
-                                                       "application/x-geometry-artist-data", handle);
-                    if (artifact == GAInvalidArtifactId)
-                        throw std::runtime_error("Cannot publish helical artifact");
-                }
-                catch (...)
-                {
-                    (void)impl_->data.release(handle);
-                    throw;
-                }
                 const auto summary = tr("Helical mesh — %1 vertices, %2 triangles")
                                          .arg(static_cast<qulonglong>(report.vertices))
                                          .arg(static_cast<qulonglong>(report.triangles));
-                auto* item = new QListWidgetItem(summary, impl_->importedMeshes);
-                item->setData(Qt::UserRole, QVariant::fromValue(static_cast<qulonglong>(artifact)));
-                item->setToolTip(tr("Generated +Y helix; select as an operand or load into preview."));
-                impl_->importedMeshes->setCurrentItem(item);
+                impl_->publishMesh(std::move(mesh), "Helical mesh", summary,
+                                   tr("Generated +Y helix; select as an operand or load into preview."));
                 statusBar()->showMessage(tr("%1; generation %2 ms, validation %3 ms. Stock unchanged.")
                                              .arg(summary)
                                              .arg(report.generationMs)
@@ -1017,6 +1274,24 @@ bool geomart::GeometryArtistMain::runDemoReplay(const QString& path)
     return true;
 }
 
+bool geomart::GeometryArtistMain::repairSelectedMesh(const GAMeshInputRepairOptions& options)
+{
+    if (spatialPreviewPending())
+        return false;
+    auto* item = impl_->importedMeshes->currentItem();
+    if (!item)
+        return false;
+    const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
+    if (!impl_->repair->start(impl_->data.access(impl_->artifacts.dataHandle(artifact)), options))
+        return false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Repairing selected mesh..."));
+    return true;
+}
+QString geomart::GeometryArtistMain::meshRepairError() const
+{
+    return QString::fromStdString(impl_->repair->error());
+}
 bool geomart::GeometryArtistMain::generateHelicalMesh(const GAHelicalMeshRequest& request)
 {
     if (spatialPreviewPending())
@@ -1032,13 +1307,28 @@ QString geomart::GeometryArtistMain::helicalMeshError() const
     return QString::fromStdString(impl_->helical->error());
 }
 
-bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
+bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path, bool unite)
+{
+    return startStockExport(path, unite, nullptr);
+}
+
+bool geomart::GeometryArtistMain::exportRepairedSpatialMesh(const QString& path, const GAMeshInputRepairOptions& options)
+{
+    return startStockExport(path, true, &options);
+}
+
+bool geomart::GeometryArtistMain::startStockExport(const QString& path, bool unite, const GAMeshInputRepairOptions* repair)
 {
     if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
         return false;
     try
     {
-        if (!impl_->meshExport->start(impl_->preview->captureMesh(), path))
+        auto snapshot = impl_->preview->captureWorldMesh();
+        const bool started = repair
+            ? impl_->meshExport->startRepairedUnion(std::move(snapshot), path,
+                                                   std::make_shared<GACgalMeshInputRepairer>(), *repair)
+            : impl_->meshExport->start(std::move(snapshot), path, unite);
+        if (!started)
         {
             statusBar()->showMessage(impl_->meshExport->error());
             return false;
@@ -1051,6 +1341,32 @@ bool geomart::GeometryArtistMain::exportSpatialMesh(const QString& path)
         statusBar()->showMessage(QString::fromUtf8(e.what()));
         return false;
     }
+}
+
+bool geomart::GeometryArtistMain::exportPositionedOperand(const QString& path)
+{
+    return exportSpatialOperand(path, true);
+}
+
+bool geomart::GeometryArtistMain::exportSpatialOperand(const QString& path, bool positioned)
+{
+    if (path.isEmpty() || !impl_->ready || spatialPreviewPending())
+        return false;
+    auto snapshot = positioned ? impl_->preview->capturePositionedOperand() : impl_->preview->captureOperand();
+    if (!snapshot)
+    {
+        statusBar()->showMessage(positioned ? tr("No positioned operand is available.")
+                                            : tr("No cutting step has been published."));
+        return false;
+    }
+    if (!impl_->meshExport->startOperand(std::move(*snapshot), path))
+    {
+        statusBar()->showMessage(impl_->meshExport->error());
+        return false;
+    }
+    statusBar()->showMessage(positioned ? tr("Exporting operand at its current pose...")
+                                        : tr("Exporting operand at the last published cut pose..."));
+    return true;
 }
 
 QString geomart::GeometryArtistMain::spatialMeshExportError() const
@@ -1118,6 +1434,12 @@ bool geomart::GeometryArtistMain::runBunnyDemo(GABunnyRunSettings settings)
             settings.threeAxes ? GACarvingOrientation::ThreeAxes : GACarvingOrientation::FixedZ;
         request.policy.cutDuringReorientation = settings.cutDuringReorientation;
         request.policy.maximumRotationStepDegrees = settings.rotationStepDegrees;
+        if (!settings.quantizeInput)
+        {
+            request.policy.stockPrecision = {};
+            request.policy.sourcePrecision = {};
+            request.policy.posePrecision = {};
+        }
         const auto path = QDir(QCoreApplication::applicationDirPath()).filePath("resources/bunny/stanford_bunny_sealed.off");
         if (!impl_->bunnyDemo->start(QFileInfo(path).filesystemFilePath(), request))
         {
@@ -1152,18 +1474,83 @@ bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partiti
     return true;
 }
 
+namespace
+{
+ga::coordinates::FrameTransformSnapshot placementPath(const GASpatialPlacementSettings& settings)
+{
+    ga::coordinates::RigidPose pose;
+    pose.translation = {settings.translation[0], settings.translation[1], settings.translation[2]};
+    pose.rotation = ga::coordinates::axisAngle({settings.axis[0], settings.axis[1], settings.axis[2]},
+                                               settings.rotationRadians);
+    ga::coordinates::FrameTransformSnapshot path;
+    path.steps.push_back({pose, false});
+    return path;
+}
+} // namespace
+
+bool geomart::GeometryArtistMain::canRestoreInitialStock() const
+{
+    return !spatialPreviewPending() && impl_->preview->hasInitialStock();
+}
+
+bool geomart::GeometryArtistMain::restoreInitialStock()
+{
+    if (spatialPreviewPending() || !impl_->preview->restoreInitialStock())
+        return false;
+    impl_->fitNextPublication = false;
+    impl_->poseProgress->hide();
+    impl_->restoreStock->setEnabled(false);
+    statusBar()->showMessage(tr("Restoring the initial stock at its current pose..."));
+    return true;
+}
+
+bool geomart::GeometryArtistMain::mergeSpatialPartitions()
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->preview->mergePartitions())
+    {
+        statusBar()->showMessage(tr("There are no stock partitions to merge."));
+        return false;
+    }
+    impl_->fitNextPublication = false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Merging stock partitions..."));
+    return true;
+}
+
+bool geomart::GeometryArtistMain::setStockPlacement(const GASpatialPlacementSettings& settings)
+{
+    if (spatialPreviewPending())
+        return false;
+    try
+    {
+        if (!impl_->preview->setStockPlacement(placementPath(settings)))
+        {
+            const auto error = impl_->preview->error();
+            statusBar()->showMessage(error.empty() ? tr("Load a stock preview before setting its pose.")
+                                                   : QString::fromStdString(error));
+            return false;
+        }
+        impl_->fitNextPublication = false;
+        impl_->poseProgress->hide();
+        pumpSpatialPreview();
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        statusBar()->showMessage(QString::fromUtf8(error.what()));
+        return false;
+    }
+}
+
 bool geomart::GeometryArtistMain::placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned)
 {
     if (spatialPreviewPending())
         return false;
     try
     {
-        ga::coordinates::RigidPose pose;
-        pose.translation = {settings.translation[0], settings.translation[1], settings.translation[2]};
-        pose.rotation = ga::coordinates::axisAngle({settings.axis[0], settings.axis[1], settings.axis[2]},
-                                                   settings.rotationRadians);
-        ga::coordinates::FrameTransformSnapshot path;
-        path.steps.push_back({pose, false});
+        auto path = placementPath(settings);
         bool accepted = false;
         if (reusePositioned)
             accepted = impl_->preview->repositionOperand(std::move(path));
@@ -1189,6 +1576,21 @@ bool geomart::GeometryArtistMain::placeSelectedOperand(const GASpatialPlacementS
         statusBar()->showMessage(QString::fromUtf8(error.what()));
         return false;
     }
+}
+
+bool geomart::GeometryArtistMain::subtractPositionedOperand()
+{
+    if (spatialPreviewPending())
+        return false;
+    if (!impl_->preview->subtractPositionedOperand())
+    {
+        statusBar()->showMessage(tr("Load stock and position an operand before cutting."));
+        return false;
+    }
+    impl_->fitNextPublication = false;
+    impl_->poseProgress->hide();
+    statusBar()->showMessage(tr("Subtracting at the current operand position..."));
+    return true;
 }
 
 bool geomart::GeometryArtistMain::runSelectedPoseCut(const GAPoseCutSettings& settings)
@@ -1353,7 +1755,18 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
 {
     if (!impl_ || !impl_->preview || !impl_->viewport)
         return;
-    auto frame = impl_->preview->frame();
+    auto view = impl_->preview->workflowView(impl_->step);
+    auto& frame = view.frame;
+    const bool resultView = impl_->step == GASpatialWorkflowStep::MachinedStock;
+    if (!resultView && view.bounds && !frame.meshes.empty())
+    {
+        const auto& geometry = frame.meshes.front().geometry;
+        if (geometry != impl_->framedInput.lock())
+        {
+            (void)impl_->inputCamera.setBounds(view.bounds->min, view.bounds->max, true);
+            impl_->framedInput = geometry;
+        }
+    }
     if (const auto matrix = spatialCameraMatrix())
     {
         // Validate the display narrowing; exact geometry never sees this matrix.
@@ -1378,15 +1791,29 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
         draw.showNormals = ui_->actionShowNormals->isChecked();
         draw.normalColors = ui_->actionShowNormalMap->isChecked();
     }
-    if (impl_->showOperand && impl_->showOperand->isChecked())
+    if (resultView && impl_->showOperand && impl_->showOperand->isChecked())
         if (const auto operand = impl_->preview->operandDisplay())
             gaAppendSpatialOperand(frame, *operand);
+    if (frame.meshes.empty())
+    {
+        QString message;
+        switch (impl_->step)
+        {
+        case GASpatialWorkflowStep::Stock: message = tr("No initial stock loaded."); break;
+        case GASpatialWorkflowStep::Cutter: message = tr("No cutter available."); break;
+        case GASpatialWorkflowStep::Toolpath: message = tr("No toolpath available."); break;
+        case GASpatialWorkflowStep::MachinedStock: message = tr("No stock to display."); break;
+        }
+        impl_->emptyStep->setText(view.error.empty() ? message : QString::fromStdString(view.error));
+        impl_->emptyStep->adjustSize();
+    }
+    impl_->emptyStep->setVisible(frame.meshes.empty());
     impl_->viewport->setFrame(std::move(frame));
 }
 
 std::optional<std::array<float, 16>> geomart::GeometryArtistMain::spatialOperandModel() const
 {
-    if (impl_->showOperand && impl_->showOperand->isChecked())
+    if (impl_->step == GASpatialWorkflowStep::MachinedStock && impl_->showOperand && impl_->showOperand->isChecked())
         if (const auto operand = impl_->preview->operandDisplay())
             return operand->model.elements;
     return std::nullopt;
@@ -1394,12 +1821,13 @@ std::optional<std::array<float, 16>> geomart::GeometryArtistMain::spatialOperand
 
 bool geomart::GeometryArtistMain::spatialPreviewPending() const
 {
-    return impl_->helical->pending() || impl_->meshExport->pending() || impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
+    return impl_->repair->pending() || impl_->helical->pending() || impl_->meshExport->pending() ||
+           impl_->preview->pending() || impl_->sphereDemo->active() || impl_->bunnyDemo->active() ||
            impl_->randomDemo->active() || impl_->replayDemo->active();
 }
 std::size_t geomart::GeometryArtistMain::displayedMeshCount() const
 {
-    return impl_->preview->frame().meshes.size();
+    return impl_->preview->workflowView(impl_->step).frame.meshes.size();
 }
 QString geomart::GeometryArtistMain::spatialPreviewError() const
 {
@@ -1409,7 +1837,7 @@ QString geomart::GeometryArtistMain::spatialPreviewError() const
 
 bool geomart::GeometryArtistMain::applySpatialViewCommand(const GAViewCommand& command)
 {
-    if (impl_->camera.execute(command) != GAViewStatus::Success)
+    if (impl_->activeCamera().execute(command) != GAViewStatus::Success)
         return false;
     refreshSpatialFrame(); // Display-only; no domain poll/request/export.
     return true;
@@ -1418,7 +1846,7 @@ std::optional<std::array<double, 16>> geomart::GeometryArtistMain::spatialCamera
 {
     if (!impl_->viewport)
         return {};
-    return impl_->camera.viewProjection({static_cast<std::uint32_t>(std::max(1, impl_->viewport->width())),
+    return impl_->activeCamera().viewProjection({static_cast<std::uint32_t>(std::max(1, impl_->viewport->width())),
                                          static_cast<std::uint32_t>(std::max(1, impl_->viewport->height())),
                                          static_cast<float>(impl_->viewport->devicePixelRatioF())});
 }
@@ -1452,7 +1880,8 @@ bool geomart::GeometryArtistMain::eventFilter(QObject* watched, QEvent* event)
             impl_->viewport->setFocus(Qt::MouseFocusReason);
             impl_->dragButton = mouse->button();
             impl_->dragPosition = mouse->position();
-            impl_->panDrag = mouse->button() == Qt::MiddleButton || mouse->modifiers().testFlag(Qt::ShiftModifier);
+            impl_->panDrag = impl_->panTool->isChecked() || mouse->button() == Qt::MiddleButton ||
+                             mouse->modifiers().testFlag(Qt::ShiftModifier);
             return true;
         }
         case QEvent::MouseMove:

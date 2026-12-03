@@ -82,6 +82,7 @@ public:
         try
         {
             auto request = sequence->request(index);
+            request.outputFromScene = outputFromScene;
             auto preparation = std::make_shared<GASpatialMotionPreparation>(motion, std::move(request));
             const auto ticket = spatial.submitPreparedDifference(std::move(preparation),
                                                                  [this](const GASpatialStepReport& step)
@@ -169,6 +170,7 @@ public:
     std::shared_ptr<const GASpatialPoseSequence> sequence;
     GASpatialPoseCompletion completion;
     GASpatialPoseProgressCallback progress;
+    ga::coordinates::FrameTransformSnapshot outputFromScene;
     GASpatialPoseReport report;
     std::optional<GASpatialStepReport> ready;
     // Destroy/join spatial work before destroying state captured by its callbacks.
@@ -241,7 +243,8 @@ void GASpatialPoseSession::setSubdivisionCompletion(GASpatialSubdivisionCompleti
     });
 }
 bool GASpatialPoseSession::start(std::shared_ptr<const GASpatialPoseSequence> sequence,
-                                 GASpatialPoseCompletion complete, GASpatialPoseProgressCallback progress)
+                                 GASpatialPoseCompletion complete, GASpatialPoseProgressCallback progress,
+                                 ga::coordinates::FrameTransformSnapshot outputFromScene)
 {
     impl_->check();
     if (!impl_->motion)
@@ -252,6 +255,9 @@ bool GASpatialPoseSession::start(std::shared_ptr<const GASpatialPoseSequence> se
         return false;
     if (impl_->nextSequence == std::numeric_limits<std::uint64_t>::max())
         throw std::overflow_error("Sequence ID exhausted");
+    if (!outputFromScene.steps.empty() && !impl_->motion->supportsOutputFrame())
+        throw std::invalid_argument("Motion backend does not support an output coordinate frame");
+    impl_->outputFromScene = std::move(outputFromScene);
     impl_->report = {};
     impl_->report.sequence = impl_->nextSequence++;
     impl_->report.planned = sequence->size();

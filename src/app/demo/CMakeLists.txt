@@ -35,7 +35,7 @@ if(TARGET gaCgalSpatialMotion)
     add_library(gaBunnyDemo STATIC ${GA_BUNNY_DEMO_HEADERS} ${GA_BUNNY_DEMO_SOURCES})
     target_include_directories(gaBunnyDemo PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(gaBunnyDemo PUBLIC gaCuttingDemo GeometryArtist::OperationSessionCore
-        PRIVATE CGAL::CGAL GeometryArtist::DataCore GeometryArtist::CoordinateCore)
+        PRIVATE CGAL::CGAL GeometryArtist::DataCore GeometryArtist::CoordinateCore GeometryArtist::CgalGeometry)
     target_compile_features(gaBunnyDemo PUBLIC cxx_std_20)
     set_target_properties(gaBunnyDemo PROPERTIES CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)
     if(MSVC)

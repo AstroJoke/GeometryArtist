@@ -76,6 +76,42 @@ void placementAndBounds()
     auto sweep = arbitrary.prepare();
     require(sweep.status == GAGeometryStatus::Success && arbitrary.bounds()->contains(*sweep.geometry->bounds()),
             "Rotated translation escaped enclosure");
+    request.localToScene.steps = {{{{0.875, 0, 0}, {0, 0, 0.6, 0.8}}, false, {4, 1}}};
+    request.translation = {0.375, 0, 0};
+    request.translationDenominator = 4;
+    GASpatialMotionPreparation precise(backend, request);
+    sweep = precise.prepare();
+    require(sweep.status == GAGeometryStatus::Success && precise.bounds()->max[0] == 1.5 &&
+                precise.bounds()->contains(*sweep.geometry->bounds()), "Culling used an unrounded displacement");
+}
+void outputFrame()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    GACgalSpatialMotionAdapter backend;
+    GASpatialMotionRequest world;
+    world.source = shape(geometry, 0, 1);
+    world.localToScene.steps = {{{{.5, -.25, .125}, {.3, -.2, .7, .9}}, false}};
+    world.operation = GASpatialMotionOperation::ConvexTranslation;
+    world.translation = {.125, -.5, .75};
+    auto swept = backend.prepare(world);
+    require(swept.status == GAGeometryStatus::Success, "World reference sweep failed");
+    world.outputFromScene.steps = {{{{8, 3, -2}, {.2, .5, -.3, .7}}, true},
+                                   {{{18014398509481984.0, 0, 0}, {}}, false},
+                                   {{{.125, 0, 0}, {}}, false},
+                                   {{{-18014398509481984.0, 0, 0}, {}}, false}};
+    GASpatialMotionRequest reference;
+    reference.source = swept.geometry;
+    reference.localToScene = world.outputFromScene;
+    auto expected = backend.prepare(reference), actual = backend.prepare(world);
+    require(expected.status == GAGeometryStatus::Success && actual.status == GAGeometryStatus::Success &&
+                backend.enclose(world)->contains(*actual.geometry->bounds()),
+            "Output-frame enclosure failed");
+    sameSet(geometry, expected.geometry, actual.geometry);
+    world.operation = GASpatialMotionOperation::Placement;
+    world.translation = {};
+    actual = backend.prepare(world);
+    require(actual.status == GAGeometryStatus::Success && backend.enclose(world)->contains(*actual.geometry->bounds()),
+            "Placement output frame failed");
 }
 class ObservedMotion : public IGASpatialMotionBackend
 {
@@ -98,6 +134,31 @@ void sweepInSession()
 {
     auto geometry = std::make_shared<GACgalSpatialGeometryAdapter>();
     auto motion = std::make_shared<ObservedMotion>();
+    GASpatialMotionRequest unsupported;
+    unsupported.source = shape(*geometry, 0, 1);
+    unsupported.outputFromScene.steps = {{{{8, 3, -2}, {.2, .5, -.3, .7}}, true}};
+    bool rejected = false;
+    try
+    {
+        GASpatialMotionPreparation preparation(motion, unsupported);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Backend silently ignored an unsupported output frame");
+    unsupported.outputFromScene.steps.clear();
+    unsupported.localToScene.steps.push_back({{}, false, {0, 4}});
+    rejected = false;
+    try
+    {
+        GASpatialMotionPreparation preparation(motion, unsupported);
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Backend silently ignored quaternion precision");
     GASpatialBooleanSession session(geometry, {{8}, 2});
     const auto id = session.insert(shape(*geometry, 0, 3));
     GASpatialMotionRequest request;
@@ -322,6 +383,7 @@ int main()
     try
     {
         placementAndBounds();
+        outputFrame();
         sweepInSession();
         sampledRotationSequence();
         explicitMixedSequence();

@@ -47,6 +47,7 @@ struct RhiMeshWidget::Impl
         std::unique_ptr<QRhiBuffer> uniforms;
         std::unique_ptr<QRhiShaderResourceBindings> bindings;
         int triangleCount = 0;
+        int lineCount = 0;
         int edgeCount = 0;
         int normalCount = 0;
         bool wireframe = false;
@@ -279,12 +280,13 @@ void RhiMeshWidget::render(QRhiCommandBuffer* cb)
                 gpu.triangleCount = static_cast<int>(triangles.size());
                 gpu.edgeCount = draw.wireframe ? 2 * gpu.triangleCount : 0;
                 gpu.normalCount = draw.showNormals ? 2 * gpu.triangleCount : 0;
-                if (triangles.empty())
+                gpu.lineCount = static_cast<int>(draw.geometry->lines.size());
+                if (triangles.empty() && !gpu.lineCount)
                 {
                     gpu.geometry = draw.geometry;
                     continue;
                 }
-                std::vector<MeshVertex> vertices = triangles;
+                std::vector<MeshVertex> vertices = gpu.lineCount ? draw.geometry->lines : triangles;
                 vertices.reserve(gpu.triangleCount + gpu.edgeCount + gpu.normalCount);
                 if (draw.wireframe)
                     for (std::size_t i = 0; i < triangles.size(); i += kTriangleVertices)
@@ -314,7 +316,7 @@ void RhiMeshWidget::render(QRhiCommandBuffer* cb)
                 stats.vertexBytes += vertices.size() * sizeof(MeshVertex);
                 gpu.geometry = draw.geometry;
             }
-            if (!gpu.triangleCount)
+            if (!gpu.triangleCount && !gpu.lineCount)
                 continue;
             if (!gpu.uniforms)
             {
@@ -389,9 +391,9 @@ void RhiMeshWidget::render(QRhiCommandBuffer* cb)
         {
             const auto& draw = *item.draw;
             auto& gpu = item.page ? impl_->pages.at(draw.batchGroup) : impl_->meshes.at(draw.id);
-            if (!gpu.triangleCount)
+            if (!gpu.triangleCount && !gpu.lineCount)
                 continue;
-            cb->setGraphicsPipeline(draw.wireframe ? impl_->lines.get() : impl_->triangles.get());
+            cb->setGraphicsPipeline((draw.wireframe || gpu.lineCount) ? impl_->lines.get() : impl_->triangles.get());
             cb->setShaderResources(gpu.bindings.get());
             const QRhiCommandBuffer::VertexInput input(gpu.vertices.get(), 0);
             if (item.page)
@@ -402,10 +404,13 @@ void RhiMeshWidget::render(QRhiCommandBuffer* cb)
             else
             {
                 cb->setVertexInput(0, 1, &input);
-                cb->draw(draw.wireframe ? gpu.edgeCount : gpu.triangleCount, 1, draw.wireframe ? gpu.triangleCount : 0);
+                if (gpu.lineCount)
+                    cb->draw(gpu.lineCount);
+                else
+                    cb->draw(draw.wireframe ? gpu.edgeCount : gpu.triangleCount, 1, draw.wireframe ? gpu.triangleCount : 0);
             }
             ++stats.drawCalls;
-            if (draw.showNormals)
+            if (gpu.normalCount && !item.page)
             {
                 cb->setGraphicsPipeline(impl_->lines.get());
                 cb->setShaderResources(gpu.bindings.get());

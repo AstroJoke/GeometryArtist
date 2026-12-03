@@ -12,7 +12,10 @@ public:
     {
     }
     GASpatialGeometryResult importGeometry(const GADataObject& source) const override;
+    GASpatialGeometryResult importGeometry(const GADataObject& source, GAGeometryInputPrecision precision) const override;
     std::unique_ptr<IGASpatialBooleanWorker> createWorker(const GASpatialGeometry& operand) const override;
+
+    GASpatialGeometryResult unite(std::span<const GASpatialGeometry> inputs) const override;
 
     GASpatialPartitionResult partition(const GASpatialGeometry& source, const ga::spatial_scene::OctreeCell& cell,
                                        double minChildExtent) const override;

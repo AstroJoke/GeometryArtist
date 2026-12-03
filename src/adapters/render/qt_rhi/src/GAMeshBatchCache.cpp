@@ -10,7 +10,7 @@ namespace
 {
 bool compatible(const MeshDraw& a, const MeshDraw& b)
 {
-    return !b.wireframe && !b.showNormals && b.color.a == 1.0f && a.model == b.model && a.color == b.color &&
+    return b.geometry->lines.empty() && !b.wireframe && !b.showNormals && b.color.a == 1.0f && a.model == b.model && a.color == b.color &&
            a.normalColors == b.normalColors;
 }
 std::size_t capacity(std::size_t count)

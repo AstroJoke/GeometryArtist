@@ -88,7 +88,7 @@ void drain(GASpatialPreviewSession& model)
 void synchronizedDisplay()
 {
     auto backend = std::make_shared<Backend>();
-    GASpatialPreviewSession model(backend, {}, {}, {}, {true});
+    GASpatialPreviewSession model(backend, {}, {}, {}, {true, true});
     auto stock = std::make_shared<GAMeshDataObject>("stock"), operand = std::make_shared<GAMeshDataObject>("operand");
     require(model.load(stock), "Load");
     drain(model);
@@ -114,6 +114,12 @@ void synchronizedDisplay()
     require(display && display->model == ga::render::Matrix4f{} && !display->sample &&
                 display->sceneRevision == model.captureMesh().revision(),
             "Static operand/revision missing");
+    const auto stockView = model.workflowView(GASpatialWorkflowStep::Stock);
+    const auto cutter = model.workflowView(GASpatialWorkflowStep::Cutter);
+    const auto machined = model.workflowView(GASpatialWorkflowStep::MachinedStock);
+    require(stockView.frame.meshes.front().geometry == before && cutter.frame.meshes.front().geometry == display->geometry &&
+                machined.frame.meshes.front().geometry != before && model.workflowView(GASpatialWorkflowStep::Toolpath).frame.meshes.empty(),
+            "Workflow inputs were replaced by the Boolean result");
     require(backend->operand->exports == 1 && model.frame().meshes.size() == 1 && model.captureMesh().bodyCount() == 1,
             "Operand reexported or inserted into stock");
     backend->result = std::make_shared<Shape>();
@@ -137,6 +143,34 @@ void synchronizedDisplay()
     require(defaultModel.subtract(operand), "Default subtract");
     drain(defaultModel);
     require(!defaultModel.operandDisplay() && defaultBackend->operand->exports == 0, "Opt-out still projected operand");
+}
+void pathProjection()
+{
+    using namespace ga::coordinates;
+    auto source = std::make_shared<Shape>();
+    FrameTransformSnapshot parent;
+    parent.steps.push_back({{{4, 2, 0}, {}}, false, {}});
+    const std::vector<GASpatialPoseOperation> ops{
+        {{{0.26, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation, {.37, 0, 0}},
+        {{{9, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}}};
+    GASpatialPoseSequence explicitPath(source, {}, parent, ops, 2, {4, 0});
+    auto view = gaProjectToolpath(explicitPath, GASpatialPoseSequenceMode::ExplicitOperations);
+    const auto& lines = view.frame.meshes.at(0).geometry->lines;
+    require(lines.size() == 10 && lines[0].position[0] == 4.25f && lines[1].position[0] == 4.5f &&
+                lines[0].position[1] == 2 && lines[6].position[0] == 13 && view.bounds->max[0] >= 13,
+            "Explicit sweeps or disconnected placements use the wrong world coordinates");
+    const std::vector<RigidPose> poses{{}, {{2, 0, 0}, {}}};
+    GASpatialPoseSequencePolicy policy;
+    policy.sampling.maximumTranslationStep = 2;
+    policy.mode = GASpatialPoseSequenceMode::IndependentPlacements;
+    const GASpatialPoseSequence independent(source, {}, {}, poses, policy);
+    require(gaProjectToolpath(independent, policy.mode).frame.meshes.front().geometry->lines.size() == 8,
+            "Independent placements gained connecting travel");
+    policy.mode = GASpatialPoseSequenceMode::SampledMotion;
+    const GASpatialPoseSequence sampled(source, {}, {}, poses, policy);
+    const auto sampledView = gaProjectToolpath(sampled, policy.mode);
+    require(sampledView.frame.meshes.front().geometry->lines.size() == 10,
+            "Connected samples lost their path segment");
 }
 void matricesAndIds()
 {
@@ -180,6 +214,7 @@ int main()
     {
         synchronizedDisplay();
         matricesAndIds();
+        pathProjection();
     }
     catch (const std::exception& e)
     {

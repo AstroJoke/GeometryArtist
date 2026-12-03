@@ -5,6 +5,7 @@
 #include "GATaskQueue.h"
 
 #include <functional>
+#include <optional>
 #include <stop_token>
 #include <utility>
 
@@ -14,6 +15,7 @@ struct GACuttingDemoRecipe
     GASpatialPreviewMotion motion;
     unsigned partitionDepth = 0;
     GADemoRunMetadata metadata;
+    std::optional<GAGeometryInputPrecision> stockPrecision{};
 };
 
 // The owner polls the preview and then advances the demo after pending work drains.

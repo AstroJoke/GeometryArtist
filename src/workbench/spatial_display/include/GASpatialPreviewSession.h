@@ -14,6 +14,9 @@ struct GASpatialPreviewMotion
     std::vector<ga::coordinates::RigidPose> waypoints;
     GASpatialPoseSequencePolicy policy;
     std::vector<GASpatialPoseOperation> operations;
+    // Applied once to the original operand mesh. Omit to use the backend's import policy.
+    std::optional<GAGeometryInputPrecision> sourcePrecision;
+    ga::coordinates::PoseInputPrecision posePrecision;
 };
 enum class GASpatialPreviewPoseStatus
 {
@@ -46,6 +49,16 @@ struct GASpatialPreviewPoseState
     std::optional<GASpatialPoseProgress> latest;
     std::optional<GASpatialPoseReport> report;
     std::size_t inputOperations = 0;
+    std::optional<GAGeometryInputPrecision> sourcePrecision;
+    ga::coordinates::PoseInputPrecision posePrecision;
+};
+
+enum class GASpatialWorkflowStep { Stock, Cutter, Toolpath, MachinedStock };
+struct GASpatialWorkflowView
+{
+    ga::render::MeshFrame frame;
+    std::optional<ga::spatial_scene::Bounds> bounds;
+    std::string error;
 };
 
 // The owner submits immutable inputs and polls for published frames. Busy sessions reject new commands.
@@ -60,10 +73,19 @@ public:
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
     bool load(std::shared_ptr<const GADataObject> data);
+    bool load(std::shared_ptr<const GADataObject> data, GAGeometryInputPrecision precision);
+    bool hasInitialStock() const;
+    bool restoreInitialStock();
+    bool mergePartitions();
+    bool setStockPlacement(ga::coordinates::FrameTransformSnapshot placement);
+    ga::coordinates::FrameTransformSnapshot stockPlacement() const;
     bool subtract(std::shared_ptr<const GADataObject> data);
     // Absolute scene placement of the original operand, prepared on the worker.
     bool placeOperand(std::shared_ptr<const GADataObject> data, ga::coordinates::FrameTransformSnapshot placement);
     bool repositionOperand(ga::coordinates::FrameTransformSnapshot placement);
+    bool subtractPositionedOperand();
+    // Settled endpoint of the most recently published cut, including a published miss.
+    std::optional<GASpatialOperandSnapshot> captureOperand() const;
     std::optional<GASpatialOperandSnapshot> capturePositionedOperand() const;
     bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
     GASpatialPreviewPoseState poseState() const;
@@ -75,16 +97,19 @@ public:
     std::optional<GASpatialOperandDisplay> operandDisplay() const;
     std::string operandDisplayError() const;
     GASpatialMeshSnapshot captureMesh() const;
+    GASpatialMeshSnapshot captureWorldMesh() const;
     ga::render::MeshFrame frame() const;
+    GASpatialWorkflowView workflowView(GASpatialWorkflowStep step) const;
     std::optional<ga::spatial_scene::Bounds> bounds() const;
     GASpatialDisplayStatistics displayStatistics() const;
     std::string error() const;
 
 private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
-                std::optional<GASpatialPreviewMotion> motion = {});
+                std::optional<GASpatialPreviewMotion> motion = {},
+                std::optional<GAGeometryInputPrecision> precision = {});
     bool submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
-                         ga::coordinates::FrameTransformSnapshot placement);
+                         ga::coordinates::FrameTransformSnapshot placement, bool cut);
     void settlePoseReport();
     class Impl;
     std::unique_ptr<Impl> impl_;

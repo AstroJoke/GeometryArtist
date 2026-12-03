@@ -9,6 +9,7 @@ struct GASpatialPreviewDisplayPolicy
 {
     // Opt-in: CPU-only consumers need not prepare an operand display.
     bool prepareOperand = false;
+    bool prepareWorkflowViews = false;
 };
 // Display-only source geometry and endpoint model, synchronized with the published stock frame.
 struct GASpatialOperandDisplay
