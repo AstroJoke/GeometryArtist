@@ -92,11 +92,22 @@ protected:
 #endif
 
 private:
-    void treatGUI();
-    void treatMenu();
-    void treatAction();
+    void createWorkspace();
+    void configureMenuBar();
+    void connectActions();
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+    void initializePreviewSessions();
+    void addDisplayActions();
+    void addPlacementActions();
+    void addPoseCutAction();
+    void addMeshActions();
+    void addReportActions();
+    void addRandomReplayExportAction();
+    void addCameraActions();
+    void connectCuttingActions();
+    void publishMeshJobs();
+    bool advanceDemos();
     bool startStockExport(const QString& path, bool unite, const GAMeshInputRepairOptions* repair);
     bool submitSelectedSpatialMesh(bool replace);
     QString reportPath(const QString& title, const QString& suggestedName);
