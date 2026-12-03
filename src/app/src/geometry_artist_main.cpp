@@ -63,6 +63,7 @@
 #include <QKeySequence>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenuBar>
 #include <QMessageBox>
 #include <QStatusBar>
 #include <QStringList>
@@ -336,6 +337,10 @@ void geomart::GeometryArtistMain::treatGUI()
 
 void geomart::GeometryArtistMain::treatMenu()
 {
+    ui_->menubar->setStyleSheet(QStringLiteral(
+        "QMenuBar { background: palette(window); border: 0; padding: 0 3px; spacing: 1px; }"
+        "QMenuBar::item { background: transparent; padding: 3px 7px; border-radius: 3px; }"
+        "QMenuBar::item:selected { background: palette(midlight); color: palette(window-text); }"));
 #ifdef GA_APP_MESH_IMPORT
     ui_->actionopen_file->setText(tr("&Open Mesh..."));
     ui_->actionopen_file->setShortcut(QKeySequence::Open);
@@ -785,8 +790,14 @@ void geomart::GeometryArtistMain::treatAction()
     toolbar->setMovable(false);
     toolbar->setToolButtonStyle(Qt::ToolButtonTextOnly);
     toolbar->setStyleSheet(QStringLiteral(
-        "QToolBar { spacing: 3px; padding: 1px; }"
-        "QToolButton:checked { color: #ffae70; background: #403126; border-radius: 3px; }"));
+        "QToolBar { background: palette(window); border: 0; border-bottom: 1px solid palette(midlight);"
+        " spacing: 2px; padding: 0; }"
+        "QToolBar::separator { background: transparent; width: 6px; }"
+        "QToolButton { background: transparent; border: 0; border-bottom: 2px solid transparent;"
+        " margin: 0; padding: 2px 7px; }"
+        "QToolButton:enabled:hover { background: palette(midlight); }"
+        "QToolButton:pressed, QToolButton:focus { background: palette(highlight); color: palette(highlighted-text); }"
+        "QToolButton:checked { border-bottom-color: #ff9c56; }"));
     toolbar->addAction(ui_->actionopen_file);
     toolbar->addSeparator();
     auto* cameraTools = new QActionGroup(toolbar);
