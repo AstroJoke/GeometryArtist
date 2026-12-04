@@ -117,6 +117,7 @@ public:
         updateOperand(job, sample);
         lastCutOperand = positionedOperand;
     }
+    std::uint64_t requestRevision = 0;
     GASpatialPreviewPoseState poseState;
     ga::session::Wakeup wakeup;
     std::unique_ptr<GASpatialPoseSession> scene;
@@ -201,6 +202,7 @@ public:
         };
         if (!imports.submit(std::move(operation)))
             return false;
+        ++requestRevision;
         error.clear();
         return true;
     }
@@ -251,6 +253,7 @@ bool GASpatialPreviewSession::restoreInitialStock()
     job->replacement = StockReplacement::Restore;
     job->result = {GAGeometryStatus::Success, impl_->initialStock, {}};
     impl_->imported = std::move(job);
+    ++impl_->requestRevision;
     impl_->error.clear();
     impl_->notify();
     return true;
@@ -348,6 +351,18 @@ bool GASpatialPreviewSession::runPoses(std::shared_ptr<const GADataObject> data,
     const auto precision = motion.sourcePrecision;
     return submit(std::move(data), false, std::move(motion), precision);
 }
+bool GASpatialPreviewSession::runNativePoses(GASpatialGeometry source, GASpatialPreviewMotion motion)
+{
+    impl_->check();
+    if (!impl_->motion || !source || (motion.sourcePrecision && motion.sourcePrecision->coordinateDenominator != 0))
+        return false;
+    return submit({}, false, std::move(motion), {}, std::move(source));
+}
+std::uint64_t GASpatialPreviewSession::requestRevision() const
+{
+    impl_->check();
+    return impl_->requestRevision;
+}
 GASpatialPreviewPoseState GASpatialPreviewSession::poseState() const
 {
     impl_->check();
@@ -355,10 +370,10 @@ GASpatialPreviewPoseState GASpatialPreviewSession::poseState() const
 }
 bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, bool replace,
                                     std::optional<GASpatialPreviewMotion> motion,
-                                    std::optional<GAGeometryInputPrecision> precision)
+                                    std::optional<GAGeometryInputPrecision> precision, GASpatialGeometry source)
 {
     impl_->check();
-    if (!data || pending() || (!replace && impl_->scene->scene().ids().empty()))
+    if ((!data && !source) || pending() || (!replace && impl_->scene->scene().ids().empty()))
         return false;
     const bool poseRequest = motion.has_value();
     const auto waypointCount = motion ? motion->waypoints.size() : 0;
@@ -371,6 +386,7 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         job->outputFromScene = impl_->worldToStock();
     ga::session::Operation operation;
     operation.compute = [job, data = std::move(data), backend = impl_->backend, motion = std::move(motion), precision,
+                         source = std::move(source),
                          placementBackend = impl_->motion, workflow = impl_->displayPolicy.prepareWorkflowViews,
                          prepareOperand = !replace && (impl_->displayPolicy.prepareOperand || impl_->displayPolicy.prepareWorkflowViews)]
     {
@@ -382,7 +398,9 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
             if (!explicitOperations && (motion->waypoints.empty() || !motion->operations.empty()))
                 throw std::invalid_argument("Waypoint mode requires waypoints and no operations");
         }
-        job->result = precision ? backend->importGeometry(*data, *precision) : backend->importGeometry(*data);
+        job->result = source    ? GASpatialGeometryResult{GAGeometryStatus::Success, source, {}}
+                      : precision ? backend->importGeometry(*data, *precision)
+                                  : backend->importGeometry(*data);
         if (job->result.status != GAGeometryStatus::Success || !job->result.geometry)
             throw std::runtime_error(job->result.message.empty() ? "Solid import failed" : job->result.message);
         if (explicitOperations)
@@ -476,6 +494,7 @@ bool GASpatialPreviewSession::subdivide(unsigned depth)
                     impl_->error = result.message;
             });
         impl_->scene->requestPrepartition(depth);
+        ++impl_->requestRevision;
         impl_->error.clear();
         // Wake the owner so the first maintenance job can start.
         impl_->notify();
@@ -754,6 +773,7 @@ bool GASpatialPreviewSession::setStockPlacement(ga::coordinates::FrameTransformS
         impl_->stockModel = model;
         impl_->publishedBounds = bounds;
         impl_->stockPlacementDirty = true;
+        ++impl_->requestRevision;
         impl_->error.clear();
         impl_->notify();
         return true;

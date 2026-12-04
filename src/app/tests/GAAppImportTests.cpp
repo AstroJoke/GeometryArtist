@@ -2,6 +2,7 @@
 
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtRhiRenderWindow.h"
+#include "GAQtSpatialJogInput.h"
 #include <QSplitter>
 #include <QToolBar>
 #include <QToolButton>
@@ -113,6 +114,154 @@ QByteArray cubeOff(double lo, double hi)
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+void checkJogInput()
+{
+    QObject owner, viewport, native;
+    bool ready = true;
+    std::vector<ga::coordinates::Vector3> accepted;
+    GAQtSpatialJogInput input(
+        &owner, &viewport, &native,
+        [&]
+        {
+            return ready;
+        },
+        [&](auto offset)
+        {
+            accepted.push_back(offset);
+            ready = false;
+            return true;
+        });
+    const auto key = [&](QEvent::Type type, int code, bool repeat = false)
+    {
+        QKeyEvent event(type, code, Qt::NoModifier, {}, repeat);
+        QApplication::sendEvent(&native, &event);
+    };
+    const auto cycle = [&]
+    {
+        QEventLoop loop;
+        QTimer::singleShot(GAQtSpatialJogInput::DefaultIntervalMs * 3, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    check(input.enable(.25), "Input enable");
+    key(QEvent::KeyPress, Qt::Key_D);
+    check(accepted.size() == 1 && accepted[0].x == .25, "Initial key step");
+    for (int i = 0; i < 20; ++i)
+    {
+        key(QEvent::KeyRelease, Qt::Key_D, true);
+        key(QEvent::KeyPress, Qt::Key_D, true);
+    }
+    cycle();
+    check(accepted.size() == 1, "Busy OS repeats queued commands");
+    ready = true;
+    cycle();
+    check(accepted.size() == 2, "Held key did not resume after settlement");
+    key(QEvent::KeyRelease, Qt::Key_D);
+    ready = true;
+    cycle();
+    check(accepted.size() == 2, "Released key continued moving");
+    key(QEvent::KeyPress, Qt::Key_W);
+    QFocusEvent focus(QEvent::FocusOut);
+    QApplication::sendEvent(&native, &focus);
+    ready = true;
+    cycle();
+    check(accepted.size() == 3 && accepted.back().y == .25, "Focus loss retained motion keys");
+    input.disable();
+    key(QEvent::KeyPress, Qt::Key_Q);
+    cycle();
+    check(accepted.size() == 3, "Disabled input accepted motion");
+    check(!input.enable(0), "Zero step enabled");
+    check(input.enable(.25), "Re-enable keyboard input");
+    key(QEvent::KeyPress, Qt::Key_D);
+    QKeyEvent modified(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier);
+    QApplication::sendEvent(&native, &modified);
+    ready = true;
+    cycle();
+    check(accepted.size() == 4, "Modified shortcut did not clear held input");
+    input.disable();
+    GAQtSpatialJogInput rejectedInput(
+        &owner, &viewport, &native,
+        []
+        {
+            return true;
+        },
+        [](auto)
+        {
+            return false;
+        });
+    check(rejectedInput.enable(.25), "Rejected input fixture");
+    key(QEvent::KeyPress, Qt::Key_D);
+    check(!rejectedInput.enabled(), "Rejected input stayed armed");
+}
+void checkKeyboardCut(const QString& plugin, const QString& root, bool nativeWindow = false)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Keyboard plugin");
+    const auto stock = root + "/keyboard-stock.off", cutter = root + "/keyboard-cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(0, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Keyboard stock");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Keyboard partition");
+    finishPreview(window);
+    check(window.importFile(cutter).status == GAFileStatus::Success, "Keyboard cutter");
+    if (nativeWindow)
+        window.show();
+    auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
+    check(viewport, "Missing preview viewport");
+    viewport->setFocus();
+    QCoreApplication::processEvents();
+    QObject* target = viewport;
+    if (nativeWindow)
+        for (auto* native : QGuiApplication::allWindows())
+            if (native->objectName() == "spatialPreviewRenderWindow" && window.windowHandle()->isAncestorOf(native))
+                target = native;
+    check(!nativeWindow || target != viewport, "Native preview window missing");
+    const auto key = [&](QEvent::Type type, bool repeat = false)
+    {
+        QKeyEvent event(type, Qt::Key_D, Qt::NoModifier, {}, repeat);
+        QApplication::sendEvent(target, &event);
+    };
+    auto* action = window.findChild<QAction*>("actionKeyboardCut");
+    check(action, "Missing keyboard cutting action");
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = window.findChild<QDialog*>("keyboardCutDialog");
+        if (!dialog)
+            return;
+        if (auto* step = dialog->findChild<QDoubleSpinBox*>("keyboardCutStep"))
+            step->setValue(.5);
+        dialog->accept();
+    });
+    action->trigger();
+    check(window.keyboardCutEnabled() && action->isChecked(), "Keyboard entry");
+    const auto camera = window.spatialCameraMatrix();
+    key(QEvent::KeyPress);
+    key(QEvent::KeyPress, true);
+    key(QEvent::KeyRelease);
+    check(window.spatialPreviewPending() && window.spatialJogPosition().value()[0] == 0, "Key did not submit privately");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.spatialJogPosition().value()[0] == .5 &&
+              window.displayedMeshCount() == 7,
+          "First keyboard sweep failed");
+    key(QEvent::KeyPress);
+    key(QEvent::KeyRelease);
+    finishPreview(window);
+    check(window.spatialJogPosition().value()[0] == 1 && window.displayedMeshCount() == 6 &&
+              window.spatialCameraMatrix() == camera,
+          "Second keyboard sweep failed or moved camera");
+    key(QEvent::KeyPress);
+    window.findChild<QAction*>("actionReset")->trigger();
+    key(QEvent::KeyRelease);
+    finishPreview(window);
+    check(!window.keyboardCutEnabled() && window.spatialJogPosition().value()[0] == 1,
+          "Stop did not cancel unpublished jog");
+    check(window.setKeyboardCutEnabled(true, .5), "Keyboard rebind");
+    check(window.subdividePreview(1), "External operation while armed");
+    finishPreview(window);
+    QCoreApplication::processEvents(); // A no-op subdivision may settle before its queued wakeup.
+    check(!window.keyboardCutEnabled() && !window.spatialJogPosition(), "External operation left stale binding armed");
+}
+
 QByteArray readDemoFile(const QString& path)
 {
     QFile file(path);
@@ -1730,6 +1879,12 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (argc >= 3 && application.arguments().contains("--keyboard-jog"))
+        {
+            checkJogInput();
+            checkKeyboardCut(QString::fromUtf8(argv[1]), temporary.path(), application.arguments().contains("--native-preview"));
+            return 0;
+        }
         if (application.arguments().contains("--workflow-steps"))
         {
             checkWorkflowSteps(temporary.path(), application.arguments().contains("--native-preview"));

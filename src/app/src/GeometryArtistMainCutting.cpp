@@ -5,7 +5,14 @@
 #include "GAQtSpatialPlacementDialog.h"
 #endif
 
+#include <QComboBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QInputDialog>
+#include <QLabel>
+#include <QSignalBlocker>
+#include <cmath>
 #include <QListWidget>
 #include <QProgressBar>
 #include <QStatusBar>
@@ -96,9 +103,52 @@ void geomart::GeometryArtistMain::addPoseCutAction()
 void geomart::GeometryArtistMain::connectCuttingActions()
 {
     connect(ui_->actionChangeTarget, &QAction::triggered, this, [this] { (void)previewSelectedMesh(); });
+    impl_->keyboardCut = new QAction(tr("Keyboard cutting..."), this);
+    impl_->keyboardCut->setObjectName("actionKeyboardCut");
+    impl_->keyboardCut->setCheckable(true);
+    ui_->menuEdit->addAction(impl_->keyboardCut);
+    connect(impl_->keyboardCut, &QAction::triggered, this,
+            [this](bool enabled)
+            {
+                if (!enabled)
+                {
+                    (void)setKeyboardCutEnabled(false);
+                    return;
+                }
+                QDialog dialog(this);
+                dialog.setObjectName("keyboardCutDialog");
+                dialog.setWindowTitle(tr("Keyboard cutting"));
+                QFormLayout layout(&dialog);
+                QComboBox mode;
+                mode.setObjectName("keyboardCutMode");
+                mode.addItems({tr("Convex translation sweep (default)"), tr("Endpoint cuts")});
+                layout.addRow(tr("Operation"), &mode);
+                QLabel note(
+                    tr("Sweeps require a convex tool. Endpoint cuts remove material at each final pose.\n"
+                       "Motion starts at the mesh origin. W/S: +/-Y, A/D: -/+X, Q/E: +/-Z."));
+                note.setWordWrap(true);
+                layout.addRow(&note);
+                constexpr double MinimumJogStep = 0.000001, MaximumJogStep = 1000000;
+                QDoubleSpinBox step;
+                step.setObjectName("keyboardCutStep");
+                step.setDecimals(6);
+                step.setRange(MinimumJogStep, MaximumJogStep);
+                step.setValue(DefaultKeyboardCutStep);
+                layout.addRow(tr("Step in mesh units"), &step);
+                QDialogButtonBox buttons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+                layout.addRow(&buttons);
+                connect(&buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+                connect(&buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+                if (dialog.exec() != QDialog::Accepted ||
+                    !setKeyboardCutEnabled(true, step.value(),
+                                           mode.currentIndex() == 0 ? KeyboardCutMode::ConvexSweep
+                                                                    : KeyboardCutMode::EndpointCut))
+                    (void)setKeyboardCutEnabled(false);
+            });
     connect(ui_->actionReset, &QAction::triggered, this,
             [this]
             {
+                (void)setKeyboardCutEnabled(false);
                 if (impl_->repair->pending())
                 {
                     impl_->repair->cancel();
@@ -239,6 +289,53 @@ bool geomart::GeometryArtistMain::mergeSpatialPartitions()
     impl_->poseProgress->hide();
     statusBar()->showMessage(tr("Merging stock partitions..."));
     return true;
+}
+
+bool geomart::GeometryArtistMain::setKeyboardCutEnabled(bool enabled, double step, KeyboardCutMode mode)
+{
+    if (!enabled)
+    {
+        impl_->jogInput->disable();
+        if (impl_->keyboardCut)
+        {
+            const QSignalBlocker blocked(impl_->keyboardCut);
+            impl_->keyboardCut->setChecked(false);
+        }
+        return true;
+    }
+    if ((mode != KeyboardCutMode::ConvexSweep && mode != KeyboardCutMode::EndpointCut) || !std::isfinite(step) ||
+        step <= 0 || spatialPreviewPending())
+        return false;
+    impl_->jog->poll();
+    auto* item = impl_->importedMeshes->currentItem();
+    if (!item)
+        return false;
+    const auto artifact = static_cast<GAArtifactId>(item->data(Qt::UserRole).toULongLong());
+    if (!impl_->jog->bind(impl_->data.access(impl_->artifacts.dataHandle(artifact)),
+                          mode == KeyboardCutMode::ConvexSweep ? GASpatialJogMode::ConvexSweep
+                                                               : GASpatialJogMode::EndpointCut))
+        return false;
+    (void)impl_->jogInput->enable(step);
+    if (impl_->keyboardCut)
+    {
+        const QSignalBlocker blocked(impl_->keyboardCut);
+        impl_->keyboardCut->setChecked(true);
+    }
+    statusBar()->showMessage(tr("Keyboard cutting enabled from mesh origin; focus viewport and hold W/A/S/D/Q/E."));
+    return true;
+}
+bool geomart::GeometryArtistMain::keyboardCutEnabled() const
+{
+    return impl_->jogInput->enabled();
+}
+std::optional<std::array<double, 3>> geomart::GeometryArtistMain::spatialJogPosition() const
+{
+    if (impl_->jog->available())
+    {
+        const auto p = impl_->jog->pose().translation;
+        return std::array<double, 3>{p.x, p.y, p.z};
+    }
+    return {};
 }
 
 bool geomart::GeometryArtistMain::setStockPlacement(const GASpatialPlacementSettings& settings)

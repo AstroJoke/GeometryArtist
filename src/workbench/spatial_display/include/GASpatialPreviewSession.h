@@ -88,6 +88,9 @@ public:
     std::optional<GASpatialOperandSnapshot> captureOperand() const;
     std::optional<GASpatialOperandSnapshot> capturePositionedOperand() const;
     bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
+    bool runNativePoses(GASpatialGeometry source, GASpatialPreviewMotion motion);
+    // Increments for every accepted scene or operand change, including cuts that miss the stock.
+    std::uint64_t requestRevision() const;
     GASpatialPreviewPoseState poseState() const;
     bool subdivide(unsigned depth = 1);
     bool poll();   // True when a new frame is available.
@@ -107,7 +110,7 @@ public:
 private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
                 std::optional<GASpatialPreviewMotion> motion = {},
-                std::optional<GAGeometryInputPrecision> precision = {});
+                std::optional<GAGeometryInputPrecision> precision = {}, GASpatialGeometry source = {});
     bool submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
                          ga::coordinates::FrameTransformSnapshot placement, bool cut);
     void settlePoseReport();

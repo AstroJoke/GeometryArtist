@@ -61,6 +61,8 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    impl_->jogInput.reset();
+    impl_->jog.reset();
     delete impl_->viewport;
     impl_->viewport = nullptr;
     impl_->primaryWindow = nullptr;

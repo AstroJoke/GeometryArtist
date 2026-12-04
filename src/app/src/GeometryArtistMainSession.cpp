@@ -7,6 +7,7 @@
 #endif
 
 #include <QAction>
+#include <QListWidget>
 #include <QProgressBar>
 #include <QScopeGuard>
 #include <QStatusBar>
@@ -36,6 +37,42 @@ void geomart::GeometryArtistMain::initializePreviewSessions()
     auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
     impl_->preview = std::make_unique<GASpatialPreviewSession>(
         geometry, GASpatialSessionPolicy{}, wakeup, motion, GASpatialPreviewDisplayPolicy{.prepareOperand = true, .prepareWorkflowViews = true});
+    impl_->jog = std::make_unique<GASpatialJogSession>(*impl_->preview);
+    impl_->jogInput = std::make_unique<GAQtSpatialJogInput>(
+        this, impl_->viewport, impl_->primaryWindow,
+        [this]
+        {
+            return !spatialPreviewPending();
+        },
+        [this](ga::coordinates::Vector3 offset)
+        {
+            try
+            {
+                const bool accepted = impl_->jog->translate(offset);
+                if (accepted)
+                {
+                    impl_->poseProgress->hide();
+                }
+                else
+                {
+                    (void)setKeyboardCutEnabled(false);
+                    statusBar()->showMessage(
+                        tr("Keyboard cut stopped: %1").arg(QString::fromStdString(impl_->jog->error())));
+                }
+                return accepted;
+            }
+            catch (const std::exception& error)
+            {
+                (void)setKeyboardCutEnabled(false);
+                statusBar()->showMessage(QString::fromUtf8(error.what()));
+                return false;
+            }
+        });
+    connect(impl_->importedMeshes, &QListWidget::currentRowChanged, this,
+            [this]
+            {
+                (void)setKeyboardCutEnabled(false);
+            });
     if (!impl_->replayAssembly.init())
         throw std::runtime_error("Cannot initialize the demo replay assembly");
     impl_->repair = std::make_unique<GAMeshRepairSession>(std::make_shared<GACgalMeshInputRepairer>(), wakeup);
@@ -78,6 +115,9 @@ void geomart::GeometryArtistMain::pumpSpatialPreview()
             impl_->fitNextPublication = false;
             refreshSpatialFrame();
         }
+        impl_->jog->poll();
+        if (!impl_->jog->available() && impl_->jogInput->enabled())
+            (void)setKeyboardCutEnabled(false);
         if (!impl_->preview->pending())
             impl_->fitNextPublication = false;
         if (!advanceDemos())

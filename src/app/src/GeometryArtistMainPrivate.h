@@ -15,6 +15,8 @@ class QListWidget;
 #include "GADemoReplayAssembly.h"
 #include "GADemoReplayWorkflow.h"
 #include "GAOrbitCamera.h"
+#include "GAQtSpatialJogInput.h"
+#include "GASpatialJogSession.h"
 #include "GARandomDemoController.h"
 #include "GAQtSpatialMeshExport.h"
 #include "GASpatialPreviewSession.h"
@@ -49,6 +51,9 @@ public:
     std::unique_ptr<GAHelicalMeshSession> helical;
     std::unique_ptr<GAQtSpatialMeshExport> meshExport;
     std::unique_ptr<GASpatialPreviewSession> preview;
+    std::unique_ptr<GASpatialJogSession> jog;
+    std::unique_ptr<GAQtSpatialJogInput> jogInput;
+    QAction* keyboardCut = nullptr;
     GADemoReplayAssembly replayAssembly;
     GADemoReplayWorkflow replayWorkflow{replayAssembly.policy<IGADemoReplayCodec>()};
     std::unique_ptr<GACuttingDemoController> replayDemo;

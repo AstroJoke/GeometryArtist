@@ -75,6 +75,16 @@ public:
     [[nodiscard]] bool canRestoreInitialStock() const;
     [[nodiscard]] bool restoreInitialStock();
     [[nodiscard]] bool mergeSpatialPartitions();
+    enum class KeyboardCutMode
+    {
+        ConvexSweep,
+        EndpointCut
+    };
+    static constexpr double DefaultKeyboardCutStep = 0.1;
+    [[nodiscard]] bool setKeyboardCutEnabled(bool enabled, double step = DefaultKeyboardCutStep,
+                                             KeyboardCutMode mode = KeyboardCutMode::ConvexSweep);
+    [[nodiscard]] bool keyboardCutEnabled() const;
+    [[nodiscard]] std::optional<std::array<double, 3>> spatialJogPosition() const;
     [[nodiscard]] bool setStockPlacement(const GASpatialPlacementSettings& settings);
     [[nodiscard]] bool placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned = false);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);

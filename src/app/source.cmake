@@ -9,6 +9,7 @@ set(APP_IMPORT_TEST_SOURCES tests/GAAppImportTests.cpp)
 if(TARGET gaQtRhiWindow)
     list(APPEND APP_WINDOW_SOURCES
         src/GAQtWorkflowSidebar.cpp
+        src/GAQtSpatialJogInput.cpp
         src/GAQtDemoActions.cpp
         src/GeometryArtistMainSession.cpp
         src/GeometryArtistMainCutting.cpp
@@ -17,6 +18,7 @@ if(TARGET gaQtRhiWindow)
         src/GAQtSpatialPlacementDialog.cpp src/GAQtMeshRepairDialog.cpp)
     list(APPEND APP_HEADERS
         src/GAQtWorkflowSidebar.h
+        include/GAQtSpatialJogInput.h
         src/GAQtDemoActions.h
         include/GABunnyRunSettings.h include/GAPoseCutSettings.h include/GAQtPoseCutDialog.h
         include/GAQtSpatialMeshExport.h include/GAQtHelicalMeshDialog.h
