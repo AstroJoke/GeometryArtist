@@ -15,6 +15,25 @@
 #ifdef GA_APP_SPATIAL_PREVIEW
 void geomart::GeometryArtistMain::addReportActions()
 {
+    auto* inputReport = new QAction(tr("Export keyboard input diagnostics..."), this);
+    inputReport->setObjectName("actionExportKeyboardInputReport");
+    ui_->menuFile->addAction(inputReport);
+    connect(inputReport, &QAction::triggered, this,
+            [this]
+            {
+                if (!impl_->jogInput->hasRecording())
+                {
+                    statusBar()->showMessage(tr("Enable keyboard cutting before exporting input statistics."));
+                    return;
+                }
+                QFileDialog dialog(this, tr("Export keyboard input diagnostics"));
+                dialog.setAcceptMode(QFileDialog::AcceptSave);
+                dialog.setNameFilter(tr("JSON report (*.json)"));
+                dialog.setDefaultSuffix("json");
+                dialog.selectFile("keyboard-input");
+                if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
+                    (void)exportKeyboardInputReport(dialog.selectedFiles().front());
+            });
     auto* demoReport = new QAction(tr("Export last demo report..."), this);
     demoReport->setObjectName("actionExportDemoReport");
     ui_->menuFile->addAction(demoReport);
@@ -266,6 +285,27 @@ bool geomart::GeometryArtistMain::exportDemoReport(const QString& path)
         statusBar()->showMessage(QString::fromUtf8(error.what()));
         return false;
     }
+}
+
+bool geomart::GeometryArtistMain::exportKeyboardInputReport(const QString& path)
+{
+    if (path.isEmpty() || !impl_->jogInput->hasRecording())
+        return false;
+    if (QFileInfo(path).suffix().compare("json", Qt::CaseInsensitive) != 0)
+    {
+        statusBar()->showMessage(tr("Keyboard input reports require a .json extension."));
+        return false;
+    }
+    // The GUI thread owns the counters and can export them while a cut is pending.
+    const auto bytes = impl_->jogInput->reportJson();
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+    {
+        statusBar()->showMessage(tr("Input report save failed: %1").arg(file.errorString()));
+        return false;
+    }
+    statusBar()->showMessage(tr("Saved keyboard input counters: %1").arg(path));
+    return true;
 }
 
 bool geomart::GeometryArtistMain::exportPoseReport(const QString& path)

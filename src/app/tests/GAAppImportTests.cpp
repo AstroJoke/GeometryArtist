@@ -170,13 +170,21 @@ void checkJogInput()
     cycle();
     check(accepted.size() == 3, "Disabled input accepted motion");
     check(!input.enable(0), "Zero step enabled");
-    check(input.enable(.25), "Re-enable keyboard input");
+    const auto stats = input.statistics();
+    check(stats.presses == 22 && stats.releases == 21 && stats.ignoredAutoRepeats == 40 && stats.acceptedSteps == 3 &&
+              stats.rejectedSteps == 0 && stats.busyAdvances > 0 && stats.focusResets == 1,
+          "Input counters conflate repeats, busy attempts or submissions");
+    const auto report = QJsonDocument::fromJson(input.reportJson()).object();
+    check(report.value("event_queue_ms").isNull() && report.value("input_to_photon_ms").isNull() &&
+              !report.value("enabled").toBool() && report.value("has_recording").toBool(),
+          "Input report fabricates latency or loses recording on disable");
+    check(input.enable(.25) && input.statistics().acceptedSteps == 0, "New binding did not reset diagnostics");
     key(QEvent::KeyPress, Qt::Key_D);
     QKeyEvent modified(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier);
     QApplication::sendEvent(&native, &modified);
     ready = true;
     cycle();
-    check(accepted.size() == 4, "Modified shortcut did not clear held input");
+    check(accepted.size() == 4 && input.statistics().modifierResets == 1, "Modified shortcut reset");
     input.disable();
     GAQtSpatialJogInput rejectedInput(
         &owner, &viewport, &native,
@@ -190,12 +198,16 @@ void checkJogInput()
         });
     check(rejectedInput.enable(.25), "Rejected input fixture");
     key(QEvent::KeyPress, Qt::Key_D);
-    check(!rejectedInput.enabled(), "Rejected input stayed armed");
+    check(!rejectedInput.enabled() && rejectedInput.statistics().rejectedSteps == 1 &&
+              rejectedInput.statistics().acceptedSteps == 0,
+          "Rejected submission counted as accepted");
 }
 void checkKeyboardCut(const QString& plugin, const QString& root, bool nativeWindow = false)
 {
     geomart::GeometryArtistMain window;
     check(window.initializeFileImport(plugin), "Keyboard plugin");
+    const auto inputReport = root + "/keyboard-input.json";
+    check(!window.exportKeyboardInputReport(inputReport) && !QFile::exists(inputReport), "Export before first binding");
     const auto stock = root + "/keyboard-stock.off", cutter = root + "/keyboard-cutter.off";
     fixture(stock, cubeOff(0, 2));
     fixture(cutter, cubeOff(0, 1));
@@ -249,7 +261,37 @@ void checkKeyboardCut(const QString& plugin, const QString& root, bool nativeWin
     check(window.spatialJogPosition().value()[0] == 1 && window.displayedMeshCount() == 6 &&
               window.spatialCameraMatrix() == camera,
           "Second keyboard sweep failed or moved camera");
+    auto* reportAction = window.findChild<QAction*>("actionExportKeyboardInputReport");
+    auto* fileMenu = window.findChild<QMenu*>("menuFile");
+    check(reportAction && fileMenu && fileMenu->actions().contains(reportAction), "Missing keyboard report action");
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        dialog->selectFile(root + "/keyboard-input");
+        QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    });
+    reportAction->trigger();
+    QFile inputFile(inputReport);
+    check(inputFile.open(QIODevice::ReadOnly), "Keyboard report missing");
+    const auto inputJson = QJsonDocument::fromJson(inputFile.readAll()).object();
+    check(inputJson.value("schema_version").toInt() == 1 && inputJson.value("kind") == "keyboard_input_counters" &&
+              inputJson.value("counters").toObject().value("accepted_steps").toInteger() == 2 &&
+              inputJson.value("counters").toObject().value("ignored_auto_repeat_events").toInteger() == 1 &&
+              inputJson.value("event_queue_ms").isNull(),
+          "Keyboard window report disagrees with submitted input");
+    check(!window.exportKeyboardInputReport(root + "/input-report.md"), "Wrong input report extension accepted");
     key(QEvent::KeyPress);
+    const auto pendingPath = root + "/pending.json";
+    check(window.spatialPreviewPending() && window.exportKeyboardInputReport(pendingPath), "Export during a pending cut");
+    QFile pendingFile(pendingPath);
+    check(pendingFile.open(QIODevice::ReadOnly) &&
+              QJsonDocument::fromJson(pendingFile.readAll()).object().value("counters").toObject()
+                      .value("accepted_steps").toInteger() == 3,
+          "Pending submission missing from input statistics");
     window.findChild<QAction*>("actionReset")->trigger();
     key(QEvent::KeyRelease);
     finishPreview(window);

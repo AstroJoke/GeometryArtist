@@ -65,6 +65,7 @@ public:
     [[nodiscard]] QString spatialMeshExportError() const;
     [[nodiscard]] bool exportDemoReplay(const QString& path);
     [[nodiscard]] bool exportDemoReport(const QString& path);
+    [[nodiscard]] bool exportKeyboardInputReport(const QString& path);
     [[nodiscard]] bool exportPoseReport(const QString& path);
     [[nodiscard]] bool runRandomDemo(GARandomDemoSettings settings = {});
     [[nodiscard]] bool replayRandomDemo(const QString& path);
