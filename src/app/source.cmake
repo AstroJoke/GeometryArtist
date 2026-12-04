@@ -6,7 +6,7 @@ set(APP_WINDOW_SOURCES
 set(APP_HEADERS include/geometry_artist_main.h src/GeometryArtistMainPrivate.h)
 set(APP_UI_FILES ui/main_window/geometry_artist_main.ui)
 set(APP_IMPORT_TEST_SOURCES tests/GAAppImportTests.cpp)
-if(TARGET gaQtRhiMeshRender)
+if(TARGET gaQtRhiWindow)
     list(APPEND APP_WINDOW_SOURCES
         src/GAQtWorkflowSidebar.cpp
         src/GAQtDemoActions.cpp

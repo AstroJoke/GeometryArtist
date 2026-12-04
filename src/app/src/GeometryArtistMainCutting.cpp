@@ -3,7 +3,6 @@
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtPoseCutDialog.h"
 #include "GAQtSpatialPlacementDialog.h"
-#include "GAQtRhiMeshWidget.h"
 #endif
 
 #include <QInputDialog>

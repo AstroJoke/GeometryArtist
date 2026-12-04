@@ -24,7 +24,7 @@ class QListWidget;
 #include <atomic>
 class QLabel;
 class QProgressBar;
-namespace ga::render { class RhiMeshWidget; }
+class GAQtRhiRenderWindow;
 #endif
 
 class geomart::GeometryArtistMain::Impl
@@ -72,6 +72,7 @@ public:
     bool panDrag = false;
     bool fitNextPublication = false;
     QProgressBar* poseProgress = nullptr;
-    ga::render::RhiMeshWidget* viewport = nullptr;
+    QWidget* viewport = nullptr;
+    GAQtRhiRenderWindow* primaryWindow = nullptr;
 #endif
 };

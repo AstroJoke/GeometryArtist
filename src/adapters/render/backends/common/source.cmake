@@ -1,0 +1,2 @@
+set(GA_BACKEND_COMMON_HEADERS include/GARenderBackendBase.h)
+set(GA_BACKEND_COMMON_SOURCES src/GARenderBackendBase.cpp)

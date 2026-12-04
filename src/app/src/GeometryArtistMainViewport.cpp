@@ -2,7 +2,7 @@
 #include "main_window/ui_geometry_artist_main.h"
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtWorkflowSidebar.h"
-#include "GAQtRhiMeshWidget.h"
+#include "GAQtRhiRenderWindow.h"
 #endif
 
 #include <QActionGroup>
@@ -34,6 +34,26 @@ void geomart::GeometryArtistMain::createWorkspace()
 #ifdef GA_APP_SPATIAL_PREVIEW
     constexpr int SidebarWidth = 192;
     constexpr int ViewportMinimumHeight = 280;
+#ifdef Q_OS_MACOS
+    constexpr auto PrimaryBackend = GARenderBackend::Metal;
+#else
+    constexpr auto PrimaryBackend = GARenderBackend::OpenGL;
+#endif
+#ifdef GA_TEST_CAPTURE_PREVIEW
+    constexpr bool CaptureFrames = true;
+#else
+    constexpr bool CaptureFrames = false;
+#endif
+    auto* native = new GAQtRhiRenderWindow(PrimaryBackend, CaptureFrames);
+    native->setObjectName("spatialPreviewRenderWindow");
+    constexpr float PreviewAmbient = .2f;
+    constexpr float PreviewDiffuse = .8f;
+    native->setShading(GARenderShading::DirectionalLambert, {{0, 0, 1}, PreviewAmbient, PreviewDiffuse});
+    ga::render::MeshBatchPolicy batches;
+    batches.enabled = true;
+    native->setBatchPolicy(batches);
+    impl_->primaryWindow = native;
+    impl_->viewport = QWidget::createWindowContainer(native);
     auto* workspace = new QSplitter(Qt::Horizontal, this);
     workspace->setObjectName("spatialWorkspace");
     workspace->setChildrenCollapsible(false);
@@ -48,7 +68,15 @@ void geomart::GeometryArtistMain::createWorkspace()
         refreshSpatialFrame();
     });
     workspace->addWidget(sidebar);
-    workspace->addWidget(impl_->viewport);
+    auto* viewPanel = new QWidget(workspace);
+    auto* viewLayout = new QVBoxLayout(viewPanel);
+    viewLayout->setContentsMargins(0, 0, 0, 0);
+    viewLayout->setSpacing(0);
+    impl_->emptyStep = new QLabel(viewPanel);
+    impl_->emptyStep->setObjectName("workflowEmptyState");
+    viewLayout->addWidget(impl_->emptyStep);
+    viewLayout->addWidget(impl_->viewport, 1);
+    workspace->addWidget(viewPanel);
     workspace->setStretchFactor(0, 0);
     workspace->setStretchFactor(1, 1);
     workspace->setSizes({SidebarWidth, width() - SidebarWidth});
@@ -56,17 +84,11 @@ void geomart::GeometryArtistMain::createWorkspace()
     ui_->verticalLayout->addWidget(workspace);
     impl_->viewport->setObjectName("spatialPreviewViewport");
     impl_->viewport->setMinimumHeight(ViewportMinimumHeight);
-    impl_->emptyStep = new QLabel(impl_->viewport);
-    impl_->emptyStep->setObjectName("workflowEmptyState");
-    impl_->emptyStep->setAttribute(Qt::WA_TransparentForMouseEvents);
-    impl_->emptyStep->move(12, 10);
-    impl_->emptyStep->hide();
     impl_->viewport->setFocusPolicy(Qt::StrongFocus);
     impl_->viewport->installEventFilter(this);
     impl_->viewport->setToolTip(tr("Drag with the selected camera tool. Shift-drag or middle-drag to pan, scroll to zoom, F to fit."));
-    ga::render::MeshBatchPolicy batching;
-    batching.enabled = true;
-    impl_->viewport->setBatchPolicy(batching);
+    native->installEventFilter(this);
+    native->setErrorHandler([this](const QString& error) { statusBar()->showMessage(error); });
 #endif
 }
 
@@ -186,10 +208,9 @@ void geomart::GeometryArtistMain::refreshSpatialFrame()
         case GASpatialWorkflowStep::MachinedStock: message = tr("No stock to display."); break;
         }
         impl_->emptyStep->setText(view.error.empty() ? message : QString::fromStdString(view.error));
-        impl_->emptyStep->adjustSize();
     }
     impl_->emptyStep->setVisible(frame.meshes.empty());
-    impl_->viewport->setFrame(std::move(frame));
+    impl_->primaryWindow->setFrame(std::move(frame));
 }
 
 std::optional<std::array<float, 16>> geomart::GeometryArtistMain::spatialOperandModel() const
@@ -222,7 +243,7 @@ std::optional<std::array<double, 16>> geomart::GeometryArtistMain::spatialCamera
 }
 bool geomart::GeometryArtistMain::eventFilter(QObject* watched, QEvent* event)
 {
-    if (impl_ && !impl_->closing->load() && watched == impl_->viewport)
+    if (impl_ && !impl_->closing->load() && (watched == impl_->viewport || watched == impl_->primaryWindow))
     {
         switch (event->type())
         {
@@ -247,7 +268,8 @@ bool geomart::GeometryArtistMain::eventFilter(QObject* watched, QEvent* event)
             const auto* mouse = static_cast<QMouseEvent*>(event);
             if (mouse->button() != Qt::LeftButton && mouse->button() != Qt::MiddleButton)
                 break;
-            impl_->viewport->setFocus(Qt::MouseFocusReason);
+            if (watched == impl_->viewport)
+                impl_->viewport->setFocus(Qt::MouseFocusReason);
             impl_->dragButton = mouse->button();
             impl_->dragPosition = mouse->position();
             impl_->panDrag = impl_->panTool->isChecked() || mouse->button() == Qt::MiddleButton ||

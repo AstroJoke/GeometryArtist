@@ -2,7 +2,7 @@
 #include "main_window/ui_geometry_artist_main.h"
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtDemoActions.h"
-#include "GAQtRhiMeshWidget.h"
+#include "GAQtRhiRenderWindow.h"
 #endif
 
 #include <QActionGroup>
@@ -45,10 +45,6 @@ geomart::GeometryArtistMain::GeometryArtistMain(QWidget* parent, Qt::WindowFlags
     , impl_(std::make_unique<Impl>())
 {
     ui_ = new Ui_Geometry_artist_mainwindow();
-#ifdef GA_APP_SPATIAL_PREVIEW
-    // Install the RHI child before the native menu bar can create the window surface.
-    impl_->viewport = new ga::render::RhiMeshWidget(this);
-#endif
     ui_->setupUi(this);
     createWorkspace();
 #ifdef GA_APP_SPATIAL_PREVIEW
@@ -65,6 +61,9 @@ geomart::GeometryArtistMain::~GeometryArtistMain()
 {
 #ifdef GA_APP_SPATIAL_PREVIEW
     impl_->closing->store(true);
+    delete impl_->viewport;
+    impl_->viewport = nullptr;
+    impl_->primaryWindow = nullptr;
     impl_->repair.reset();
     impl_->helical.reset();
     impl_->meshExport.reset(); // Join before the file service shuts down.

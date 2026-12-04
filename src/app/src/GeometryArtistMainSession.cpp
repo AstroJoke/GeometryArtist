@@ -3,7 +3,7 @@
 #include "GACgalMeshInputRepairer.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
-#include "GAQtRhiMeshWidget.h"
+#include "GAQtRhiRenderWindow.h"
 #endif
 
 #include <QAction>
@@ -210,6 +210,6 @@ bool geomart::GeometryArtistMain::spatialPreviewPending() const
 QString geomart::GeometryArtistMain::spatialPreviewError() const
 {
     const auto error = impl_->preview->error();
-    return error.empty() ? impl_->viewport->renderingError() : QString::fromStdString(error);
+    return error.empty() ? impl_->primaryWindow->renderingError() : QString::fromStdString(error);
 }
 #endif

@@ -1,0 +1,9 @@
+set(GA_RENDER_PUBLIC_HEADERS
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderTypes.h
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderPropertyPolicy.h
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderSurfacePolicy.h
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderResourcePolicy.h
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderFramePolicy.h
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderObservationPolicy.h
+    ${CMAKE_CURRENT_LIST_DIR}/../include/GARenderAssembly.h
+)

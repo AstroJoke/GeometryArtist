@@ -1,7 +1,7 @@
 #include "geometry_artist_main.h"
 
 #ifdef GA_APP_SPATIAL_PREVIEW
-#include "GAQtRhiMeshWidget.h"
+#include "GAQtRhiRenderWindow.h"
 #include <QSplitter>
 #include <QToolBar>
 #include <QToolButton>
@@ -1080,17 +1080,35 @@ void checkRandomMenu(const QString& directory)
     check(window.publishedPoseCount() == 2 && window.spatialPreviewError().isEmpty(), "Replay menu failed");
 }
 
-void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
+GAQtRhiRenderWindow& previewRenderer(QWidget& container)
 {
+    for (auto* native : QGuiApplication::allWindows())
+        if (native->objectName() == "spatialPreviewRenderWindow" && container.window()->windowHandle() &&
+            container.window()->windowHandle()->isAncestorOf(native))
+            if (auto* renderer = dynamic_cast<GAQtRhiRenderWindow*>(native))
+                return *renderer;
+    throw std::runtime_error("Native preview window missing");
+}
+
+QImage nextPreviewImage(QWidget& container)
+{
+    auto& renderer = previewRenderer(container);
+    const auto before = renderer.submittedFrames();
+    renderer.requestUpdate();
     QElapsedTimer timer;
     timer.start();
-    while (!viewport.uploadedMeshCount() && viewport.renderingError().isEmpty() && timer.elapsed() < 10000)
+    while (renderer.submittedFrames() == before && renderer.renderingError().isEmpty() && timer.elapsed() < 10000)
     {
         QApplication::processEvents();
         QThread::msleep(1);
     }
-    check(viewport.renderingError().isEmpty() && viewport.uploadedMeshCount() == 1, "Solid did not reach the GPU");
-    const QImage pixels = viewport.grabFramebuffer();
+    check(renderer.submittedFrames() > before && renderer.renderingError().isEmpty(), "Native frame not submitted");
+    return renderer.lastImage();
+}
+
+void checkVisibleSolid(QWidget& container)
+{
+    const auto pixels = nextPreviewImage(container);
     check(!pixels.isNull() && pixels.pixelColor(pixels.width() / 2, pixels.height() / 2) != pixels.pixelColor(0, 0),
           "Solid missing from the viewport framebuffer");
 }
@@ -1100,7 +1118,7 @@ void checkWorkflowSteps(const QString& directory, bool native)
     geomart::GeometryArtistMain window;
     if (native)
         window.show();
-    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
     auto* empty = window.findChild<QLabel*>("workflowEmptyState");
     check(viewport && empty, "Missing workflow viewport");
     const auto select = [&](const char* name)
@@ -1133,7 +1151,7 @@ void checkWorkflowSteps(const QString& directory, bool native)
     QImage path;
     if (native)
     {
-        path = viewport->grabFramebuffer();
+        path = nextPreviewImage(*viewport);
         check(!path.isNull(), "Missing toolpath framebuffer");
         const auto background = path.pixel(0, 0);
         bool foundLine = false;
@@ -1145,7 +1163,7 @@ void checkWorkflowSteps(const QString& directory, bool native)
     select("workflowCutter");
     check(window.displayedMeshCount() == 1 && !window.spatialOperandModel(), "Cutter step showed the result overlay");
     if (native)
-        check(viewport->grabFramebuffer() != path, "Cutter and toolpath have identical pixels");
+        check(nextPreviewImage(*viewport) != path, "Cutter and toolpath have identical pixels");
     select("workflowMachinedStock");
     check(window.displayedMeshCount() && window.spatialOperandModel() && !window.spatialPreviewPending() &&
               window.publishedPoseCount() == published, "Step selection changed cutting state");
@@ -1283,7 +1301,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
               << ", fine fixed Z " << fine << '\n';
     if (nativeWindow)
     {
-        auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+        auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
         check(viewport != nullptr, "Missing Bunny viewport");
         checkVisibleSolid(*viewport);
     }
@@ -1373,7 +1391,7 @@ void checkSphereEntry(const QString& directory, bool nativeWindow)
           "Non-default menu selection did not complete 64 cuts on one stock block");
     if (nativeWindow)
     {
-        auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+        auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
         check(viewport != nullptr, "Missing Sphere viewport");
         checkVisibleSolid(*viewport);
     }
@@ -1440,13 +1458,13 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(second.status == GAFileStatus::Success && second.artifact != first.artifact && list->count() == 2,
           "Repeated import did not retain both artifacts");
 #ifdef GA_APP_SPATIAL_PREVIEW
-    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
     check(viewport, "RHI viewport missing");
     auto* workspace = window.findChild<QSplitter*>("spatialWorkspace");
     auto* toolbar = window.findChild<QToolBar*>("geometryToolBar");
     auto* open = window.findChild<QAction*>("actionopen_file");
     check(workspace && workspace->orientation() == Qt::Horizontal && workspace->count() == 2 &&
-              workspace->widget(0)->isAncestorOf(list) && workspace->widget(1) == viewport,
+              workspace->widget(0)->isAncestorOf(list) && workspace->widget(1)->isAncestorOf(viewport),
           "Expected geometry inputs beside the live viewport");
     check(toolbar && toolbar->actions().contains(open), "Toolbar lost the mesh import action");
     const auto stock = root + "/stock.off", cutter = root + "/cutter.off";
@@ -1464,8 +1482,7 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Solid preview failed");
     if (nativeWindow)
         checkVisibleSolid(*viewport);
-    const auto uploads = viewport->uploadStatistics().geometryUpdates;
-    const auto beforeCamera = nativeWindow ? viewport->grabFramebuffer() : QImage{};
+    const auto beforeCamera = nativeWindow ? nextPreviewImage(*viewport) : QImage{};
     const auto fitted = window.spatialCameraMatrix();
     check(fitted.has_value(), "Camera missing after load");
     const auto drag = [&](Qt::MouseButton button, Qt::KeyboardModifiers modifiers)
@@ -1499,8 +1516,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(!window.spatialPreviewPending(), "Camera queued geometry work");
     if (nativeWindow)
     {
-        check(viewport->grabFramebuffer() != beforeCamera, "Camera input did not change visible pixels");
-        check(viewport->uploadStatistics().geometryUpdates == uploads, "Camera input reuploaded geometry");
+        check(nextPreviewImage(*viewport) != beforeCamera, "Camera input did not change visible pixels");
+        check(previewRenderer(*viewport).batchStatistics().uploadedMeshes == 0, "Camera input reuploaded geometry");
     }
     auto* fitAction = window.findChild<QAction*>("actionFitSpatialPreview");
     check(fitAction && fitAction->shortcutContext() == Qt::WidgetWithChildrenShortcut, "Missing scoped fit shortcut");
