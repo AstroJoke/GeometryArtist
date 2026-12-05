@@ -27,6 +27,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -1813,7 +1814,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     {
         if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
         {
-            saveDialogOpened = dialog->acceptMode() == QFileDialog::AcceptSave;
+            saveDialogOpened = dialog->acceptMode() == QFileDialog::AcceptSave &&
+                               dialog->nameFilters().contains("Slow steps CSV (*.csv)");
             dialog->setDirectory(reports.path());
             auto* filename = dialog->findChild<QLineEdit*>("fileNameEdit");
             if (!filename)
@@ -1836,6 +1838,13 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
               report.value("request_to_settled_ms").isDouble() && report.value("domain_sequence_ms").isDouble() &&
               report.value("step_timings").toObject().value("step_latency").toObject().value("observed").toInt() == 3,
           "Saved report lost pose counts or timings");
+    const auto slow = report.value("slow_steps").toObject();
+    check(slow.value("observed_steps").toInt() == 3 && slow.value("steps").toArray().size() == 3 &&
+              slow.value("omitted_timed_steps").toInt(-1) == 0, "Missing completed step diagnostics");
+    const auto csvPath = reportBase + ".csv";
+    check(window.exportPoseReport(csvPath), "Slow-step CSV export failed");
+    const auto csv = readReport(csvPath);
+    check(csv.startsWith("schema_version,run_status,") && csv.count('\n') == 4, "Expected three exported steps");
     const auto markdown = reportBase + ".md";
     check(window.exportPoseReport(markdown) && readReport(markdown).contains("| completed |"),
           "Markdown export lost the run summary");
@@ -1851,6 +1860,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(window.exportPoseReport(reportPath), "Immediate cancellation report unavailable");
     const auto cancelledBytes = readReport(reportPath);
     const auto cancelled = QJsonDocument::fromJson(cancelledBytes).object();
+    check(cancelled.value("slow_steps").toObject().value("observed_steps").toInt(-1) == 0,
+          "New cancelled run retained previous slow steps");
     check(cancelled.value("status") == "cancelled" && cancelled.value("published").toInt(-1) == 0 &&
               cancelled.value("sequence").isNull() && cancelled.value("counters").isNull() &&
               cancelled.value("domain_sequence_ms").isNull() && cancelled.value("request_to_settled_ms").isDouble(),

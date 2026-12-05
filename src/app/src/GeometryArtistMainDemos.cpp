@@ -61,7 +61,7 @@ void geomart::GeometryArtistMain::addReportActions()
                     statusBar()->showMessage(tr("Finish or stop a pose run before exporting its report."));
                     return;
                 }
-                const auto path = reportPath(tr("Export pose report"), "pose-report");
+                const auto path = reportPath(tr("Export pose report"), "pose-report", true);
                 if (!path.isEmpty())
                     (void)exportPoseReport(path);
             });
@@ -235,16 +235,19 @@ bool geomart::GeometryArtistMain::runSphereDemo(unsigned level, unsigned partiti
     return true;
 }
 
-QString geomart::GeometryArtistMain::reportPath(const QString& title, const QString& suggestedName)
+QString geomart::GeometryArtistMain::reportPath(const QString& title, const QString& suggestedName, bool includeSlowSteps)
 {
     QFileDialog dialog(this, title);
     dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setNameFilters({tr("JSON report (*.json)"), tr("Markdown report (*.md)")});
+    QStringList filters{tr("JSON report (*.json)"), tr("Markdown report (*.md)")};
+    if (includeSlowSteps)
+        filters.append(tr("Slow steps CSV (*.csv)"));
+    dialog.setNameFilters(filters);
     dialog.setDefaultSuffix("json");
     dialog.selectFile(suggestedName);
     connect(&dialog, &QFileDialog::filterSelected, &dialog, [&dialog](const QString& filter)
     {
-        dialog.setDefaultSuffix(filter.contains("*.md") ? "md" : "json");
+        dialog.setDefaultSuffix(filter.contains("*.csv") ? "csv" : filter.contains("*.md") ? "md" : "json");
     });
     if (dialog.exec() == QDialog::Accepted && !dialog.selectedFiles().isEmpty())
         return dialog.selectedFiles().front();
@@ -257,7 +260,7 @@ bool reportIsMarkdown(const QString& path)
 {
     const auto suffix = QFileInfo(path).suffix().toLower();
     if (suffix != "json" && suffix != "md")
-        throw std::invalid_argument("Report extension must be .json or .md");
+        throw std::invalid_argument("Unsupported report extension");
     return suffix == "md";
 }
 void writeReport(const QString& path, const std::string& text)
@@ -320,7 +323,10 @@ bool geomart::GeometryArtistMain::exportPoseReport(const QString& path)
     try
     {
         const auto state = impl_->preview->poseState();
-        writeReport(path, reportIsMarkdown(path) ? gaPoseReportMarkdown(state) : gaPoseReportJson(state));
+        if (QFileInfo(path).suffix().compare("csv", Qt::CaseInsensitive) == 0)
+            writeReport(path, gaPoseReportCsv(state));
+        else
+            writeReport(path, reportIsMarkdown(path) ? gaPoseReportMarkdown(state) : gaPoseReportJson(state));
         statusBar()->showMessage(tr("Saved pose report: %1").arg(path));
         return true;
     }

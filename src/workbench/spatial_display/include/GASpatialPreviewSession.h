@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GASpatialPoseSession.h"
+#include "GASpatialPoseDiagnostics.h"
 #include "GASpatialDisplayBridge.h"
 #include "GASpatialOperandDisplay.h"
 #include "GASpatialOperandSnapshot.h"
@@ -51,6 +51,7 @@ struct GASpatialPreviewPoseState
     std::size_t inputOperations = 0;
     std::optional<GAGeometryInputPrecision> sourcePrecision;
     ga::coordinates::PoseInputPrecision posePrecision;
+    GASpatialPoseDiagnostics diagnostics;
 };
 
 enum class GASpatialWorkflowStep { Stock, Cutter, Toolpath, MachinedStock };
@@ -68,7 +69,8 @@ public:
     GASpatialPreviewSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
                             GASpatialSessionPolicy policy = {}, ga::session::Wakeup wakeup = {},
                             std::shared_ptr<const IGASpatialMotionBackend> motion = {},
-                            GASpatialPreviewDisplayPolicy displayPolicy = {});
+                            GASpatialPreviewDisplayPolicy displayPolicy = {},
+                            GASpatialPoseDiagnosticPolicy diagnosticPolicy = {});
     ~GASpatialPreviewSession();
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;

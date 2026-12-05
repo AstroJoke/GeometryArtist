@@ -121,7 +121,7 @@ private:
     bool advanceDemos();
     bool startStockExport(const QString& path, bool unite, const GAMeshInputRepairOptions* repair);
     bool submitSelectedSpatialMesh(bool replace);
-    QString reportPath(const QString& title, const QString& suggestedName);
+    QString reportPath(const QString& title, const QString& suggestedName, bool includeSlowSteps = false);
     void pumpSpatialPreview();
     void updatePoseProgress();
     void refreshSpatialFrame();

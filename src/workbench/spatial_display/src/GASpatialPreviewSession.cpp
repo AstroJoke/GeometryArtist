@@ -33,11 +33,13 @@ class GASpatialPreviewSession::Impl
 {
 public:
     Impl(std::shared_ptr<const IGASpatialGeometryBackend> b, GASpatialSessionPolicy p, ga::session::Wakeup w,
-         std::shared_ptr<const IGASpatialMotionBackend> m, GASpatialPreviewDisplayPolicy displayPolicy)
+         std::shared_ptr<const IGASpatialMotionBackend> m, GASpatialPreviewDisplayPolicy displayPolicy,
+         GASpatialPoseDiagnosticPolicy diagnosticPolicy)
         : backend(std::move(b))
         , motion(std::move(m))
         , policy(p)
         , displayPolicy(displayPolicy)
+        , poseState{.diagnostics = GASpatialPoseDiagnostics(diagnosticPolicy)}
         , wakeup(std::move(w))
         , scene(makeScene())
         , display(std::make_unique<GASpatialDisplayScheduler>(scene->scene(), wakeup))
@@ -226,8 +228,10 @@ public:
 GASpatialPreviewSession::GASpatialPreviewSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
                                                  GASpatialSessionPolicy policy, ga::session::Wakeup wakeup,
                                                  std::shared_ptr<const IGASpatialMotionBackend> motion,
-                                                 GASpatialPreviewDisplayPolicy displayPolicy)
-    : impl_(std::make_unique<Impl>(std::move(backend), policy, std::move(wakeup), std::move(motion), displayPolicy))
+                                                 GASpatialPreviewDisplayPolicy displayPolicy,
+                                                 GASpatialPoseDiagnosticPolicy diagnosticPolicy)
+    : impl_(std::make_unique<Impl>(std::move(backend), policy, std::move(wakeup), std::move(motion), displayPolicy,
+                                   diagnosticPolicy))
 {
 }
 GASpatialPreviewSession::~GASpatialPreviewSession() = default;
@@ -452,7 +456,9 @@ bool GASpatialPreviewSession::submit(std::shared_ptr<const GADataObject> data, b
         return false;
     if (poseRequest)
     {
-        impl_->poseState = {};
+        auto diagnostics = std::move(impl_->poseState.diagnostics);
+        diagnostics.clear();
+        impl_->poseState = {.diagnostics = std::move(diagnostics)};
         impl_->poseState.accepted = ga::session::StepClock::now();
         impl_->poseState.sourcePrecision = precision;
         impl_->poseState.posePrecision = posePrecision;
@@ -565,6 +571,7 @@ bool GASpatialPreviewSession::poll()
                         {
                             impl_->poseState.latest = progress;
                             gaAccumulatePoseTimings(impl_->poseState.timings, progress.step);
+                            impl_->poseState.diagnostics.record(progress);
                             if (progress.step.status == GASpatialStepStatus::Published)
                             {
                                 ++impl_->poseState.published;
