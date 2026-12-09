@@ -78,6 +78,8 @@ GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId s
     for (auto op : operations)
     {
         op.pose = validated(op.pose);
+        if (!op.cut && op.operation != GASpatialMotionOperation::Placement)
+            throw std::invalid_argument("Non-cutting sequence steps must be placements");
         validateVector(op.translation);
         if (op.operation != GASpatialMotionOperation::Placement &&
             op.operation != GASpatialMotionOperation::ConvexTranslation)

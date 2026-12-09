@@ -20,6 +20,7 @@ struct GASpatialSlowStep
     ga::session::StepTimeline timeline;
     ga::session::StepClock::time_point completed;
     GASpatialStepStatistics statistics;
+    bool cut = true;
 };
 // Bounded diagnostic values only, no mesh/source leases or unbounded messages.
 class GASpatialPoseDiagnostics

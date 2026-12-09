@@ -14,6 +14,7 @@
 #include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
+#include "GALegacyPoseCsv.h"
 #include "GASphereDemoRecipe.h"
 #include "GAMeshCarvingRecipe.h"
 #include <algorithm>
@@ -147,6 +148,20 @@ void checkLegacyStaticCsv(const QString& plugin, const QString& root)
     check(window.statusBar()->currentMessage().contains("cut=1") && window.displayedMeshCount() == 1 &&
               window.spatialCameraMatrix() == camera,
           "Rejected CSV changed preview/camera");
+    check(window.findChild<QAction*>("actionRunLegacyPlacementCsv"), "Mixed placement menu missing");
+    check(window.runDemoReplay(base, csv, GALegacyPoseReplayMode::Placements), "Non-cut legacy placement rejected");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1 &&
+              window.displayedMeshCount() == 1,
+          "Non-cut placement cut stock or failed publication");
+    const auto moveReplay = root + "/move.gademo";
+    check(window.exportDemoReplay(moveReplay), "Non-cut replay export failed");
+    QFile moveFile(moveReplay);
+    check(moveFile.open(QIODevice::ReadOnly), "Non-cut replay missing");
+    check(moveFile.readAll().startsWith("GA_CUTTING_DEMO 2\n"), "Non-cut export lost version");
+    check(window.runDemoReplay(moveReplay), "Non-cut standalone replay rejected");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Non-cut roundtrip cut stock");
     check(QFile::remove(csv), "Cannot remove CSV fixture");
     check(window.runDemoReplay(converted), "Converted replay still needs legacy CSV");
     finishPreview(window);

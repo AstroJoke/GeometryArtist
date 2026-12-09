@@ -11,7 +11,7 @@ namespace
 {
 using Time = ga::session::StepClock::time_point;
 constexpr unsigned ReportSchema = 1;
-constexpr unsigned CsvSchema = 1;
+constexpr unsigned CsvSchema = 2;
 
 std::optional<double> duration(std::optional<Time> begin, std::optional<Time> end)
 {
@@ -101,7 +101,8 @@ const char* mode(GASpatialPoseSequenceMode value)
 }
 void counts(std::ostream& out, const GASpatialPoseOperationCounts& value)
 {
-    out << "{\"placements\": " << value.placements << ", \"convex_translations\": " << value.convexTranslations << '}';
+    out << "{\"placements\": " << value.placements << ", \"convex_translations\": " << value.convexTranslations
+        << ", \"noncut_placements\": " << value.nonCutPlacements << '}';
 }
 void number(std::ostream& out, std::optional<double> value)
 {
@@ -182,7 +183,7 @@ void diagnostics(std::ostream& out, const GASpatialPoseDiagnostics& value)
         out << "{\"sequence\": " << row.sequence << ", \"index\": " << row.index
             << ", \"scene_revision\": " << row.sceneRevision << ", \"status\": " << quoted(stepStatus(row.status))
             << ", \"operation\": " << quoted(operationName(row.operation))
-            << ", \"timings_ms\": {";
+            << ", \"cut\": " << (row.cut ? "true" : "false") << ", \"timings_ms\": {";
         const auto timings = stepTimings(row);
         bool firstTiming = true;
         for (auto field : TimingRows)
@@ -308,7 +309,7 @@ std::string gaPoseReportJson(const GASpatialPreviewPoseState& s)
     }
     out << "\n  },\n  \"slow_steps\": ";
     diagnostics(out, s.diagnostics);
-    out << ",\n  \"semantics\": \"Published placements and convex translation sweeps include spatial misses. "
+    out << ",\n  \"semantics\": \"Published steps include spatial misses and non-cutting placements. "
            "Worker counts are summed across steps. Stage timings are wall durations. Step latency overlaps the "
            "individual stages. Request-to-settled ends when the final display or cancellation work drains. "
            "GPU presentation time is unmeasured. Missing stages are null.\"\n}\n";
@@ -348,6 +349,7 @@ std::string gaPoseReportMarkdown(const GASpatialPreviewPoseState& s)
             const auto& published = s.report->publishedOperations;
             out << "\n| Operation | Planned | Published |\n|---|---:|---:|\n"
                 << "| Placement | " << planned.placements << " | " << published.placements << " |\n"
+                << "| Non-cut placement | " << planned.nonCutPlacements << " | " << published.nonCutPlacements << " |\n"
                 << "| Convex translation | " << planned.convexTranslations << " | " << published.convexTranslations
                 << " |\n";
         }
@@ -369,7 +371,7 @@ std::string gaPoseReportCsv(const GASpatialPreviewPoseState& s)
     const auto runStatus = status(s.status);
     auto out = stream();
     out << "schema_version,run_status,retained_limit,observed_steps,untimed_steps,omitted_timed_steps,sequence,index,"
-           "scene_revision,status,operation";
+           "scene_revision,status,operation,cut";
     for (auto field : TimingRows)
         out << ',' << field.name << "_ms";
     for (auto field : CounterRows)
@@ -379,7 +381,8 @@ std::string gaPoseReportCsv(const GASpatialPreviewPoseState& s)
     {
         out << CsvSchema << ',' << runStatus << ',' << s.diagnostics.limit() << ',' << s.diagnostics.observed() << ','
             << s.diagnostics.untimed() << ',' << s.diagnostics.omitted() << ',' << row.sequence << ',' << row.index
-            << ',' << row.sceneRevision << ',' << stepStatus(row.status) << ',' << operationName(row.operation);
+            << ',' << row.sceneRevision << ',' << stepStatus(row.status) << ',' << operationName(row.operation) << ','
+            << (row.cut ? 1 : 0);
         const auto timings = stepTimings(row);
         for (auto field : TimingRows)
         {

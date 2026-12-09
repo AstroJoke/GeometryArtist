@@ -160,8 +160,8 @@ void run()
     const auto mixed = gaPoseReportJson(state);
     check(mixed.find("\"kind\": \"explicit_pose_operations\"") != std::string::npos &&
               mixed.find("\"input_operations\": 3") != std::string::npos &&
-              mixed.find("\"planned_operations\": {\"placements\": 1, \"convex_translations\": 2}") != std::string::npos &&
-              mixed.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1}") != std::string::npos &&
+              mixed.find("\"planned_operations\": {\"placements\": 1, \"convex_translations\": 2, \"noncut_placements\": 0}") != std::string::npos &&
+              mixed.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1, \"noncut_placements\": 0}") != std::string::npos &&
               mixed.find("\"rotation_step_radians\": null") != std::string::npos &&
               mixed.find("\"maximum_segments\": null") != std::string::npos,
           "Mixed report lost requested or published operation counts");

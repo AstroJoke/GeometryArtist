@@ -474,7 +474,7 @@ void mixedPreview()
             "Mixed progress lost displacement");
     const auto json = gaPoseReportJson(state);
     require(json.find("explicit_operations") != std::string::npos &&
-                json.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1}") != std::string::npos,
+                json.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1, \"noncut_placements\": 0}") != std::string::npos,
             "Mixed report counts/semantics missing");
     const auto frame = model.frame();
     auto ambiguous = motion;
@@ -837,6 +837,54 @@ void nonconvexEndpointJog()
     require(jog.bind(data, GASpatialJogMode::EndpointCut) && jog.translate({.25, 0, 0}), "Endpoint rebind");
     drain();
     require(model.captureOperand()->request().source != retained, "Rebind kept old native cache");
+}
+void nonCutSequence()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true});
+    const auto settle = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        model.poll();
+    };
+    require(model.load(cube(0, 2)), "Noncut load");
+    settle();
+    require(model.subdivide(1), "Noncut partition");
+    settle();
+    const auto before = model.frame();
+    const auto revision = model.captureMesh().revision();
+    GASpatialPreviewMotion moves;
+    moves.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    moves.operations = {{{}, GASpatialMotionOperation::Placement, {}, false}};
+    require(model.runPoses(cube(0, 1), moves), "Noncut preview start");
+    settle();
+    require(model.error().empty() && model.captureMesh().revision() == revision && model.frame().meshes.size() == 8 &&
+                !model.captureOperand() && model.capturePositionedOperand() && model.operandDisplay() &&
+                model.poseState().report->totals.booleans == 0,
+            "Noncut changed stock/last-cut state");
+    for (std::size_t i = 0; i < before.meshes.size(); ++i)
+        require(before.meshes[i].geometry == model.frame().meshes[i].geometry &&
+                    before.meshes[i].id == model.frame().meshes[i].id,
+                "Noncut rebuilt stock caches");
+    moves.operations.push_back({{{1, 1, 1}, {}}, GASpatialMotionOperation::Placement, {}, true});
+    moves.operations.push_back({{}, GASpatialMotionOperation::Placement, {}, false});
+    require(model.runPoses(cube(0, 1), moves), "Mixed preview start");
+    settle();
+    const auto state = model.poseState();
+    require(model.error().empty() && state.published == 3 && state.report->publishedOperations.nonCutPlacements == 2 &&
+                state.report->publishedOperations.placements == 1 && model.frame().meshes.size() == 7,
+            "Mixed sequence removed material at non-cut pose");
+    require(model.captureOperand()->prepare(*motion).geometry->bounds()->min[0] == 1 &&
+                model.capturePositionedOperand()->prepare(*motion).geometry->bounds()->min[0] == 0 &&
+                model.operandDisplay()->model.elements[12] == 0,
+            "Noncut endpoint overwrote last cut or failed active display");
+    require(gaPoseReportJson(state).find("\"cut\": false") != std::string::npos,
+            "Slow diagnostics lost noncut identity");
 }
 void mergePartitions()
 {
@@ -1223,6 +1271,7 @@ int main()
         incrementalMotion();
         nonconvexEndpointJog();
         mergePartitions();
+        nonCutSequence();
         stockPlacement();
         operandPoseDisplay();
     }

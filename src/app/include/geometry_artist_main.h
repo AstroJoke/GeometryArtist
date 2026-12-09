@@ -5,6 +5,7 @@
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+enum class GALegacyPoseReplayMode;
 struct GAHelicalMeshRequest;
 struct GAMeshInputRepairOptions;
 #include "GABunnyRunSettings.h"
@@ -53,7 +54,7 @@ public Q_SLOTS:
 public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
-    [[nodiscard]] bool runDemoReplay(const QString& path, const QString& legacyStaticPoses = {});
+    [[nodiscard]] bool runDemoReplay(const QString& path, const QString& legacyPoses = {}, GALegacyPoseReplayMode mode = {});
     [[nodiscard]] bool generateHelicalMesh(const GAHelicalMeshRequest& request);
     [[nodiscard]] QString helicalMeshError() const;
     [[nodiscard]] bool repairSelectedMesh(const GAMeshInputRepairOptions& options);

@@ -1,5 +1,6 @@
 #ifdef GA_APP_SPATIAL_PREVIEW
 #include "GAQtDemoActions.h"
+#include "GALegacyPoseCsv.h"
 #include "geometry_artist_main.h"
 #include "GABunnyDemoController.h"
 #include "GASphereDemoRecipe.h"
@@ -210,27 +211,33 @@ void addDemoMenuActions(GeometryArtistMain& window, QMenu& file, QMenu& edit)
                 if (!path.isEmpty())
                     (void)window.runDemoReplay(path);
             });
-    auto* legacy = new QAction(GeometryArtistMain::tr("Run legacy static pose CSV..."), &window);
-    legacy->setObjectName("actionRunLegacyStaticCsv");
+    auto addLegacyAction = [&](const QString& title, const char* name, GALegacyPoseReplayMode mode)
+    {
+        auto* action = edit.addAction(title);
+        action->setObjectName(name);
+        QObject::connect(action, &QAction::triggered, &window, [&window, mode]
+        {
+            if (window.spatialPreviewPending())
+                return;
+            const auto base = QFileDialog::getOpenFileName(&window, GeometryArtistMain::tr("Select stock/tool template (replaces preview)"),
+                                                           {}, GeometryArtistMain::tr("GA replay (*.gademo)"));
+            if (base.isEmpty())
+                return;
+            const auto title = mode == GALegacyPoseReplayMode::StaticCuts
+                                   ? GeometryArtistMain::tr("Select legacy static poses (cut=1, sweep=0)")
+                                   : GeometryArtistMain::tr("Select legacy placements (cut=0/1, sweep=0)");
+            const auto csv = QFileDialog::getOpenFileName(&window, title, {}, GeometryArtistMain::tr("Legacy pose CSV (*.csv)"));
+            if (!csv.isEmpty())
+                (void)window.runDemoReplay(base, csv, mode);
+        });
+        return action;
+    };
+    auto* legacy = addLegacyAction(GeometryArtistMain::tr("Run legacy static pose CSV..."), "actionRunLegacyStaticCsv",
+                                   GALegacyPoseReplayMode::StaticCuts);
     legacy->setToolTip(GeometryArtistMain::tr(
         "Replaces the preview with the template stock and cuts at each absolute CSV pose."));
-    edit.addAction(legacy);
-    QObject::connect(legacy, &QAction::triggered, &window,
-            [&window]
-            {
-                if (window.spatialPreviewPending())
-                    return;
-                const auto base = QFileDialog::getOpenFileName(
-                    &window, GeometryArtistMain::tr("Select stock/tool template (replaces preview)"), {},
-                    GeometryArtistMain::tr("GA replay (*.gademo)"));
-                if (base.isEmpty())
-                    return;
-                const auto csv = QFileDialog::getOpenFileName(
-                    &window, GeometryArtistMain::tr("Select legacy static poses (cut=1, sweep=0)"), {},
-                    GeometryArtistMain::tr("Legacy pose CSV (*.csv)"));
-                if (!csv.isEmpty())
-                    (void)window.runDemoReplay(base, csv);
-            });
+    addLegacyAction(GeometryArtistMain::tr("Run legacy placement CSV (cuts and non-cut moves)..."),
+                    "actionRunLegacyPlacementCsv", GALegacyPoseReplayMode::Placements);
     auto* exportDemo = new QAction(GeometryArtistMain::tr("Export last demo replay..."), &window);
     exportDemo->setObjectName("actionExportDemoReplay");
     file.addAction(exportDemo);

@@ -3,6 +3,7 @@
 
 #include "GAMeshDataObject.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -63,6 +64,9 @@ unsigned replayVersion(const GACuttingDemoRecipe& recipe)
         return PrecisionVersion;
     if (recipe.stockPrecision || recipe.motion.sourcePrecision || recipe.motion.posePrecision != PoseInputPrecision{})
         return InheritedPrecisionVersion;
+    if (std::any_of(recipe.motion.operations.begin(), recipe.motion.operations.end(),
+                    [](const auto& op) { return !op.cut; }))
+        return CutFlagVersion;
     return BaseVersion;
 }
 double number(std::istream& in)
@@ -178,6 +182,7 @@ void validMotion(const GASpatialPreviewMotion& motion)
 }
 void validOperation(const GASpatialPoseOperation& op)
 {
+    require(op.cut || op.operation == GASpatialMotionOperation::Placement, "Non-cut operations must be placements");
     validPose(op.pose);
     validVector(op.translation);
     require(op.operation == GASpatialMotionOperation::Placement ||
@@ -257,8 +262,10 @@ std::string gaDemoReplay(const GACuttingDemoRecipe& recipe)
             writePose(out, op.pose);
             // Store the submitted scene displacement independently of adjacent poses.
             out << ' ' << op.translation.x << ' ' << op.translation.y << ' ' << op.translation.z;
-            if (version >= PrecisionVersion)
-                out << " 1 0"; // Cutting operation, displacement specified without endpoints.
+            if (version >= CutFlagVersion)
+                out << ' ' << (op.cut ? 1 : 0);
+            if (version >= EndpointFlagVersion)
+                out << " 0";
             out << '\n';
         }
     out << "END\n";
@@ -352,7 +359,11 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text, std::stop_token toke
             op.pose = readPose(in);
             op.translation = {number(in), number(in), number(in)};
             if (version >= CutFlagVersion)
-                require(integer<unsigned>(in) == 1, "Unsupported replay cut flag");
+            {
+                const auto cut = integer<unsigned>(in);
+                require(cut <= 1, "Invalid replay cut flag");
+                op.cut = cut != 0;
+            }
             if (version >= EndpointFlagVersion)
                 require(integer<unsigned>(in) == 0, "Unsupported replay endpoint flag");
             validOperation(op);

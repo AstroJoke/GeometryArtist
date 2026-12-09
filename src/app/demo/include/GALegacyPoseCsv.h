@@ -3,6 +3,8 @@
 
 #include <vector>
 
+enum class GALegacyPoseReplayMode { StaticCuts, Placements };
+
 struct GALegacyPoseRow
 {
     ga::coordinates::RigidPose pose;
@@ -18,3 +20,5 @@ GALegacyPoseCsv gaReadLegacyPoseCsv(std::string_view text, std::stop_token token
 // Each row becomes an independent placement of the template cutter in world coordinates.
 GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
                                            std::stop_token token = {});
+GACuttingDemoRecipe gaApplyLegacyPlacementPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
+                                               std::stop_token token = {});

@@ -122,12 +122,13 @@ bool geomart::GeometryArtistMain::replayRandomDemo(const QString& path)
     return true;
 }
 
-bool geomart::GeometryArtistMain::runDemoReplay(const QString& path, const QString& legacyStaticPoses)
+bool geomart::GeometryArtistMain::runDemoReplay(const QString& path, const QString& legacyPoses,
+                                            GALegacyPoseReplayMode mode)
 {
     if (path.isEmpty() || spatialPreviewPending())
         return false;
     if (!impl_->replayWorkflow.startFile(QFileInfo(path).filesystemFilePath(), *impl_->replayDemo,
-                                         QFileInfo(legacyStaticPoses).filesystemFilePath()))
+                                         QFileInfo(legacyPoses).filesystemFilePath(), mode))
         return false;
     impl_->lastDemo = impl_->replayDemo.get();
     impl_->fitNextPublication = false;

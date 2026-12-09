@@ -93,6 +93,29 @@ void legacyCsv()
         {
             (void)gaApplyLegacyStaticPoses(base, v2);
         });
+    auto placements = v2;
+    placements.rows.back().sweep = false;
+    auto mixed = gaApplyLegacyPlacementPoses(base, placements);
+    const auto checkFlags = [&](const GACuttingDemoRecipe& recipe)
+    {
+        check(recipe.motion.operations.size() == 2 && !recipe.motion.operations[0].cut &&
+                  recipe.motion.operations[1].cut && recipe.motion.operations[1].pose.translation.x == 1,
+              "Mixed placement order or cut flags changed");
+    };
+    checkFlags(mixed);
+    check(mixed.metadata.scenario == "legacy_placement_csv" && mixed.stockPrecision == base.stockPrecision &&
+              mixed.motion.sourcePrecision == base.motion.sourcePrecision && mixed.motion.posePrecision == base.motion.posePrecision,
+          "Placement conversion lost template precision or provenance");
+    checkFlags(gaReadDemoReplay(gaDemoReplay(mixed)));
+    mixed.stockPrecision.reset();
+    mixed.motion.sourcePrecision.reset();
+    mixed.motion.posePrecision = {};
+    const auto encoded = gaDemoReplay(mixed);
+    check(encoded.starts_with("GA_CUTTING_DEMO 2\n"), "Mixed placement export lost cut flags");
+    checkFlags(gaReadDemoReplay(encoded));
+    mixed.motion.operations.front().operation = GASpatialMotionOperation::ConvexTranslation;
+    rejected([&] { (void)gaDemoReplay(mixed); });
+    rejected([&] { (void)gaApplyLegacyPlacementPoses(base, v2); });
     auto cutAndSweep = v2;
     cutAndSweep.rows.front().cut = true;
     rejected([&] { (void)gaApplyLegacyStaticPoses(base, cutAndSweep); });

@@ -17,6 +17,7 @@ struct GASpatialPoseOperation
     ga::coordinates::RigidPose pose;
     GASpatialMotionOperation operation = GASpatialMotionOperation::Placement;
     ga::coordinates::Vector3 translation{};
+    bool cut = true;
 };
 
 struct GASpatialPoseSequencePolicy

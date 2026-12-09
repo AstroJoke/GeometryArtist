@@ -125,6 +125,69 @@ void drain(GASpatialPoseSession& session)
         session.wait();
     }
 }
+void nonCutSteps()
+{
+    auto control = std::make_shared<Control>();
+    auto source = std::make_shared<Shape>();
+    control->expectedSource = source;
+    GASpatialPoseSession session(std::make_shared<Geometry>(control), std::make_shared<Motion>(control));
+    const auto id = session.insert(source);
+    const auto revision = session.scene().revision();
+    const GASpatialPoseOperation rows[] = {{{}, GASpatialMotionOperation::Placement, {}, false},
+                                           {{{1, 2, 3}, {}}, GASpatialMotionOperation::Placement, {}, false}};
+    auto seq = std::make_shared<GASpatialPoseSequence>(source, FrameId{}, FrameTransformSnapshot{}, rows, std::size(rows));
+    GASpatialPoseReport report;
+    unsigned progress = 0;
+    bool movesPublishedInOrder = true;
+    require(session.start(
+                seq,
+                [&](const auto& done)
+                {
+                    report = done;
+                },
+                [&](const auto& step)
+                {
+                    movesPublishedInOrder &= !step.cut && step.index == progress && step.step.ticket.id == 0 &&
+                                             !step.step.timeline.computeStarted && step.step.statistics.booleans == 0;
+                    ++progress;
+                }),
+            "Noncut start");
+    drain(session);
+    require(movesPublishedInOrder && progress == 2 && report.published == 2 && report.publishedOperations.nonCutPlacements == 2 &&
+                report.publishedOperations.placements == 0 && control->prepared == 0 && control->computed == 0 &&
+                session.scene().revision() == revision && session.scene().get(id)->geometry == source,
+            "Non-cut sequence mutated stock or invoked native worker");
+    require(session.start(seq,
+                          [&](const auto& done)
+                          {
+                              report = done;
+                          }),
+            "Noncut cancel start");
+    session.cancel();
+    drain(session);
+    require(report.status == GASpatialPoseStatus::Cancelled && report.published == 0, "Cancel published non-cut pose");
+    control->throwEnclosure = true;
+    require(session.start(seq,
+                          [&](const auto& done)
+                          {
+                              report = done;
+                          }),
+            "Noncut invalid start");
+    drain(session);
+    require(report.status == GASpatialPoseStatus::Failed && report.published == 0 && control->computed == 0,
+            "Invalid non-cut bounds published or computed");
+    bool rejected = false;
+    try
+    {
+        const GASpatialPoseOperation bad[] = {{{}, GASpatialMotionOperation::ConvexTranslation, {1, 0, 0}, false}};
+        GASpatialPoseSequence invalid(source, {}, {}, bad, std::size(bad));
+    }
+    catch (const std::invalid_argument&)
+    {
+        rejected = true;
+    }
+    require(rejected, "Non-cut sweep accepted");
+}
 void construction()
 {
     auto source = std::make_shared<Shape>();
@@ -487,6 +550,7 @@ int main()
 {
     try
     {
+        nonCutSteps();
         construction();
         independentPlacements();
         orderedReplayAndFailure();

@@ -32,7 +32,8 @@ constexpr std::uint64_t MaximumTimeoutMs = 7ULL * 24 * 60 * 60 * 1000;
 constexpr auto MaximumIdleWait = std::chrono::milliseconds(100);
 struct Options
 {
-    std::filesystem::path input, legacyStaticPoses;
+    std::filesystem::path input, legacyPoses;
+    GALegacyPoseReplayMode legacyMode = GALegacyPoseReplayMode::StaticCuts;
     bool markdown = false;
     std::optional<std::chrono::milliseconds> timeout;
 };
@@ -44,7 +45,7 @@ std::string utf8(const std::filesystem::path& value)
 void help()
 {
     std::cout << "GeometryArtist_Replay --input <file.gademo|file.garandom> [--format json|md] [--timeout-ms N]\n"
-                 "Use --legacy-static-poses <poses.csv> with a .gademo stock and cutter template.\n"
+                 "Use --legacy-static-poses <poses.csv> or --legacy-placements <poses.csv> with a .gademo stock and cutter template.\n"
                  "Replay writes one terminal summary to stdout; diagnostics go to stderr.\n"
                  "Timeout: 1..604800000 ms, cooperative cancellation followed by drain.\n"
                  "Exit codes: 0 completed, 2 invalid arguments, 3 execution/output failure, 4 cancelled.\n";
@@ -64,8 +65,13 @@ Options parse(const std::vector<std::filesystem::path>& args)
             inputSeen = true;
             result.input = value;
         }
-        else if (option == "--legacy-static-poses" && result.legacyStaticPoses.empty() && !value.empty())
-            result.legacyStaticPoses = value;
+        else if ((option == "--legacy-static-poses" || option == "--legacy-placements") &&
+                 result.legacyPoses.empty() && !value.empty())
+        {
+            result.legacyPoses = value;
+            result.legacyMode = option == "--legacy-placements" ? GALegacyPoseReplayMode::Placements
+                                                                : GALegacyPoseReplayMode::StaticCuts;
+        }
         else if (option == "--format" && !formatSeen)
         {
             formatSeen = true;
@@ -93,8 +99,8 @@ Options parse(const std::vector<std::filesystem::path>& args)
     const auto extension = utf8(result.input.extension());
     if (extension != ".gademo" && extension != ".garandom")
         throw std::invalid_argument("Input extension must be .gademo or .garandom");
-    if (!result.legacyStaticPoses.empty() && extension != ".gademo")
-        throw std::invalid_argument("--legacy-static-poses requires a .gademo template");
+    if (!result.legacyPoses.empty() && extension != ".gademo")
+        throw std::invalid_argument("Legacy CSV replay requires a .gademo template");
     return result;
 }
 struct Wakeup
@@ -191,7 +197,7 @@ int run(const std::vector<std::filesystem::path>& args)
                 throw std::runtime_error("Cannot initialize the demo replay codec");
             GADemoReplayWorkflow workflow(assembly.policy<IGADemoReplayCodec>());
             GACuttingDemoController controller(preview, notify);
-            if (!workflow.startFile(options.input, controller, options.legacyStaticPoses))
+            if (!workflow.startFile(options.input, controller, options.legacyPoses, options.legacyMode))
                 throw std::runtime_error("Demo replay request rejected");
             report = drive(controller, preview, wakeup, options.timeout);
             assembly.shutdown();

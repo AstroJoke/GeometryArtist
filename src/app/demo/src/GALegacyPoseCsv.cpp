@@ -97,8 +97,10 @@ GALegacyPoseCsv gaReadLegacyPoseCsv(std::string_view text, std::stop_token token
     require(!result.rows.empty(), "Empty legacy pose CSV");
     return result;
 }
-GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
-                                           std::stop_token token)
+namespace
+{
+GACuttingDemoRecipe applyPlacements(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
+                                   GALegacyPoseReplayMode mode, std::stop_token token)
 {
     require(csv.version == 1 || csv.version == 2, "Unsupported legacy CSV version");
     require(!csv.rows.empty() && csv.rows.size() <= GAMaximumDemoReplayOperations, "Invalid legacy pose count");
@@ -106,19 +108,32 @@ GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GAL
     // Replacing a path must retain the template's declared geometry/pose input policy.
     motion.sourcePrecision = base.motion.sourcePrecision;
     motion.posePrecision = base.motion.posePrecision;
-    motion.policy.mode = GASpatialPoseSequenceMode::IndependentPlacements;
+    const bool staticCuts = mode == GALegacyPoseReplayMode::StaticCuts;
+    motion.policy.mode = staticCuts ? GASpatialPoseSequenceMode::IndependentPlacements
+                                    : GASpatialPoseSequenceMode::ExplicitOperations;
     motion.policy.maximumSamples = GAMaximumDemoReplayOperations;
-    motion.waypoints.reserve(csv.rows.size());
+    if (staticCuts)
+        motion.waypoints.reserve(csv.rows.size());
+    else
+        motion.operations.reserve(csv.rows.size());
     for (const auto& row : csv.rows)
     {
         ga::demo::checkReplayCancelled(token);
         validate(row);
-        require(row.cut && !row.sweep, "Static CSV replay requires cut=1 and sweep=0 on every row");
-        motion.waypoints.push_back(row.pose);
+        if (staticCuts)
+        {
+            require(row.cut && !row.sweep, "Static CSV replay requires cut=1 and sweep=0 on every row");
+            motion.waypoints.push_back(row.pose);
+        }
+        else
+        {
+            require(!row.sweep, "Legacy placement replay requires sweep=0");
+            motion.operations.push_back({row.pose, GASpatialMotionOperation::Placement, {}, row.cut});
+        }
     }
     // Describe the CSV trajectory and retain the template scenario as provenance.
     const auto scenario = base.metadata.scenario;
-    base.metadata = {"legacy_static_csv",
+    base.metadata = {staticCuts ? "legacy_static_csv" : "legacy_placement_csv",
                      {{"base_scenario", scenario},
                       {"legacy_csv_version", std::uint64_t(csv.version)},
                       {"legacy_csv_rows", std::uint64_t(csv.rows.size())},
@@ -126,4 +141,15 @@ GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GAL
                       {"legacy_bundle_hashes_verified", false}}};
     base.motion = std::move(motion);
     return base;
+}
+} // namespace
+
+GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv, std::stop_token token)
+{
+    return applyPlacements(std::move(base), csv, GALegacyPoseReplayMode::StaticCuts, token);
+}
+
+GACuttingDemoRecipe gaApplyLegacyPlacementPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv, std::stop_token token)
+{
+    return applyPlacements(std::move(base), csv, GALegacyPoseReplayMode::Placements, token);
 }

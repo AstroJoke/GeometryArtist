@@ -575,7 +575,10 @@ bool GASpatialPreviewSession::poll()
                             if (progress.step.status == GASpatialStepStatus::Published)
                             {
                                 ++impl_->poseState.published;
-                                impl_->publishCutOperand(*imported, progress.index);
+                                if (progress.cut)
+                                    impl_->publishCutOperand(*imported, progress.index);
+                                else
+                                    impl_->updateOperand(*imported, progress.index);
                             }
                         }, imported->outputFromScene))
                     throw std::runtime_error("Spatial pose runner is busy");

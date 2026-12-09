@@ -29,7 +29,7 @@ void GASpatialPoseDiagnostics::record(const GASpatialPoseProgress& progress)
     if (!limit_)
         return;
     GASpatialSlowStep row{progress.sequence, step.sceneRevision, progress.index, step.status,     progress.operation,
-                          latency,           step.timeline,      step.completed, step.statistics};
+                          latency,           step.timeline,      step.completed, step.statistics, progress.cut};
     // Keep descending latency, retaining earlier observations for ties.
     const auto at = std::find_if(records_.begin(), records_.end(),
                                  [&](const auto& existing)
