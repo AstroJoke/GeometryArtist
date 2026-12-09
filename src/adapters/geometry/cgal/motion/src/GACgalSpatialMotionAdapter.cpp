@@ -26,14 +26,32 @@ void validate(const GASpatialMotionRequest& request)
         throw std::invalid_argument("Unknown motion operation");
     if (request.operation == GASpatialMotionOperation::Placement && (t.x != 0 || t.y != 0 || t.z != 0))
         throw std::invalid_argument("Placement cannot ignore displacement");
+    if (request.translationEndpoints)
+    {
+        if (request.operation != GASpatialMotionOperation::ConvexTranslation || t.x != 0 || t.y != 0 || t.z != 0)
+            throw std::invalid_argument("Endpoint sweep requires ConvexTranslation and zero displacement");
+        for (const auto& endpoint : {request.translationEndpoints->from, request.translationEndpoints->to})
+            if (!std::isfinite(endpoint.x) || !std::isfinite(endpoint.y) || !std::isfinite(endpoint.z))
+                throw std::invalid_argument("Non-finite translation endpoint");
+    }
 }
 Kernel::Vector_3 exactDisplacement(const GASpatialMotionRequest& request)
 {
-    using ga::cgal_precision::inputNumber;
-    const auto& t = request.translation;
-    const auto denominator = request.translationDenominator;
-    return {inputNumber<Kernel::FT>(t.x, denominator), inputNumber<Kernel::FT>(t.y, denominator),
-            inputNumber<Kernel::FT>(t.z, denominator)};
+    const auto vector = [&](const ga::coordinates::Vector3& p)
+    {
+        using ga::cgal_precision::inputNumber;
+        return Kernel::Vector_3(inputNumber<Kernel::FT>(p.x, request.translationDenominator),
+                                inputNumber<Kernel::FT>(p.y, request.translationDenominator),
+                                inputNumber<Kernel::FT>(p.z, request.translationDenominator));
+    };
+    if (request.translationEndpoints)
+    {
+        const auto& a = request.translationEndpoints->from;
+        const auto& b = request.translationEndpoints->to;
+        // Convert first, subtract second: double subtraction would lose small endpoint offsets.
+        return vector(b) - vector(a);
+    }
+    return vector(request.translation);
 }
 GASpatialGeometryResult failure(const GAGeometryResult& result)
 {
@@ -114,7 +132,16 @@ GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotio
             return {GAGeometryStatus::Unsupported, {}, "Translation hull requires convex geometry"};
 
         auto endPath = request.localToScene;
-        endPath.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
+        if (request.translationEndpoints)
+        {
+            // Keep subtraction as two exact coordinate edges, never a rounded double vector.
+            endPath.steps.push_back(
+                {{request.translationEndpoints->from, {}}, true, {request.translationDenominator, 0}});
+            endPath.steps.push_back(
+                {{request.translationEndpoints->to, {}}, false, {request.translationDenominator, 0}});
+        }
+        else
+            endPath.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
         endPath.steps.insert(endPath.steps.end(), request.outputFromScene.steps.begin(), request.outputFromScene.steps.end());
         const auto end = placement.createPlaced(copy.output, endPath);
         if (end.status != GAGeometryStatus::Success)

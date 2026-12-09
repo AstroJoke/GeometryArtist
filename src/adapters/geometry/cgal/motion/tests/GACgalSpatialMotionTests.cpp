@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <iostream>
+#include <limits>
 #include <thread>
 using namespace ga::cgal_test;
 using namespace ga::coordinates;
@@ -84,6 +85,82 @@ void placementAndBounds()
     require(sweep.status == GAGeometryStatus::Success && precise.bounds()->max[0] == 1.5 &&
                 precise.bounds()->contains(*sweep.geometry->bounds()), "Culling used an unrounded displacement");
 }
+void quantizedEndpoints()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialMotionRequest request;
+    request.source = shape(geometry, 0, 1);
+    request.localToScene.steps = {{{{0.14, 0, 0}, {}}, false, {10, 0}}};
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.translationEndpoints = GASpatialTranslationEndpoints{{0.14, 0, 0}, {0.26, 0, 0}};
+    request.translationDenominator = 10;
+    GASpatialMotionPreparation prepared(motion, request);
+    const auto sweep = prepared.prepare();
+    require(sweep.status == GAGeometryStatus::Success && prepared.bounds()->contains(*sweep.geometry->bounds()),
+            "Quantized endpoint enclosure/preparation disagree");
+    const auto unit = cube(0, 1);
+    const auto v = unit->view();
+    std::vector<double> points(v.positions, v.positions + v.vertexCount * CoordinateCount);
+    const std::vector<std::uint32_t> triangles(v.indices, v.indices + v.indexCount);
+    for (std::size_t i = 0; i < v.vertexCount; ++i)
+        points[i * CoordinateCount] = points[i * CoordinateCount] == 0 ? 0.1 : 1.3;
+    const auto expectedMesh = mesh(points, triangles);
+    const auto expected = geometry.importGeometry(*expectedMesh, GAGeometryInputPrecision{10});
+    require(expected.status == GAGeometryStatus::Success, "Explicit import policy failed");
+    sameSet(geometry, sweep.geometry, expected.geometry);
+    // Rounding the displacement would produce 0.1, but independently rounded endpoints differ by 0.2.
+    request.translationEndpoints.reset();
+    request.translation = {0.12, 0, 0};
+    const auto deltaSweep = motion->prepare(request);
+    require(deltaSweep.status == GAGeometryStatus::Success &&
+                volume(sweep.geometry) > volume(deltaSweep.geometry) + 0.09,
+            "Endpoint precision silently became displacement precision");
+}
+
+void absoluteEndpointPrecision()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    constexpr double Large = 18014398509481984.0;
+    GASpatialMotionRequest request;
+    request.source = shape(geometry, 0, 1);
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.localToScene.steps = {{{{Large, 0, 0}, {}}, false}};
+    request.translationEndpoints = GASpatialTranslationEndpoints{{Large, 0, 0}, {.25, 0, 0}};
+    GASpatialMotionPreparation preparation(motion, request);
+    auto actual = preparation.prepare();
+    require(actual.status == GAGeometryStatus::Success && actual.geometry->bounds()->min[0] == .25 &&
+                preparation.bounds()->min[0] == .25 && preparation.bounds()->contains(*actual.geometry->bounds()),
+            "Absolute endpoint offset lost before exact conversion");
+    auto rounded = request;
+    rounded.translationEndpoints.reset();
+    rounded.translation = {.25 - Large, 0, 0};
+    auto wrong = motion->prepare(rounded);
+    require(wrong.status == GAGeometryStatus::Success && wrong.geometry->bounds()->min[0] == 0,
+            "Fixture does not expose rounded endpoint subtraction");
+    // Modest endpoints also exercise the output-frame path by exact set equality.
+    request.localToScene.steps = {{{{.5, -.25, .125}, {.3, -.2, .7, .9}}, false}};
+    request.translationEndpoints = GASpatialTranslationEndpoints{{Large, 3, 2}, {Large + 4, 3.5, 1}};
+    request.outputFromScene.steps = {{{{8, 3, -2}, {.2, .5, -.3, .7}}, true}};
+    auto expectedRequest = request;
+    expectedRequest.translationEndpoints.reset();
+    expectedRequest.translation = {4, .5, -1};
+    auto expected = motion->prepare(expectedRequest);
+    actual = motion->prepare(request);
+    require(actual.status == GAGeometryStatus::Success && expected.status == GAGeometryStatus::Success &&
+                motion->enclose(request)->contains(*actual.geometry->bounds()),
+            "Endpoint output frame failed");
+    sameSet(geometry, actual.geometry, expected.geometry);
+    request.translation = {1, 0, 0};
+    require(motion->prepare(request).status == GAGeometryStatus::InvalidArgument, "Ambiguous endpoints accepted");
+    request.translation = {};
+    request.translationEndpoints->to.x = std::numeric_limits<double>::infinity();
+    require(motion->prepare(request).status == GAGeometryStatus::InvalidArgument, "Infinite endpoint accepted");
+    request.translationEndpoints = GASpatialTranslationEndpoints{};
+    request.operation = GASpatialMotionOperation::Placement;
+    require(motion->prepare(request).status == GAGeometryStatus::InvalidArgument, "Placement ignored endpoints");
+}
 void outputFrame()
 {
     GACgalSpatialGeometryAdapter geometry;
@@ -159,6 +236,19 @@ void sweepInSession()
         rejected = true;
     }
     require(rejected, "Backend silently ignored quaternion precision");
+    unsupported.localToScene.steps.clear();
+    unsupported.operation = GASpatialMotionOperation::ConvexTranslation;
+    unsupported.translationEndpoints = GASpatialTranslationEndpoints{{}, {1, 0, 0}};
+    bool endpointRejected = false;
+    try
+    {
+        GASpatialMotionPreparation invalid(motion, unsupported);
+    }
+    catch (const std::invalid_argument&)
+    {
+        endpointRejected = true;
+    }
+    require(endpointRejected && motion->calls == 0, "Backend silently ignored translation endpoints");
     GASpatialBooleanSession session(geometry, {{8}, 2});
     const auto id = session.insert(shape(*geometry, 0, 3));
     GASpatialMotionRequest request;
@@ -358,6 +448,13 @@ void rejectNonconvexAndInvalid()
     auto zero = motion->prepare(request);
     require(zero.status == GAGeometryStatus::Success && volume(zero.geometry) == 26,
             "Zero translation unexpectedly convexified hollow source");
+    request.translationEndpoints = GASpatialTranslationEndpoints{{1, 2, 3}, {1, 2, 3}};
+    zero = motion->prepare(request);
+    require(zero.status == GAGeometryStatus::Success && volume(zero.geometry) == 26,
+            "Equal endpoints unexpectedly convexified hollow source");
+    request.translationEndpoints->to.x = 2;
+    require(motion->prepare(request).status == GAGeometryStatus::Unsupported, "Nonzero endpoint sweep filled cavity");
+    request.translationEndpoints.reset();
     request.operation = GASpatialMotionOperation::Placement;
     auto placed = motion->prepare(request);
     require(placed.status == GAGeometryStatus::Success && volume(placed.geometry) == 26,
@@ -383,6 +480,8 @@ int main()
     try
     {
         placementAndBounds();
+        quantizedEndpoints();
+        absoluteEndpointPrecision();
         outputFrame();
         sweepInSession();
         sampledRotationSequence();
