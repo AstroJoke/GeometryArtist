@@ -1,6 +1,7 @@
 #include "GADemoReplayWorkflow.h"
 #include "GADemoReplay.h"
 #include "GADemoReplayInput.h"
+#include "GALegacyPoseCsv.h"
 
 #include <stdexcept>
 
@@ -22,13 +23,20 @@ bool GADemoReplayWorkflow::start(std::string_view text, GACuttingDemoController&
     });
 }
 
-bool GADemoReplayWorkflow::startFile(std::filesystem::path path, GACuttingDemoController& execution) const
+bool GADemoReplayWorkflow::startFile(std::filesystem::path path, GACuttingDemoController& execution,
+                                     std::filesystem::path legacyStaticPoses) const
 {
-    return execution.startBackground([&codec = codec_, path = std::move(path)](std::stop_token token)
+    const auto scenario = legacyStaticPoses.empty() ? "replay" : "legacy_static_csv";
+    return execution.startBackground([&codec = codec_, path = std::move(path), csv = std::move(legacyStaticPoses)]
+                                     (std::stop_token token)
     {
-        const auto text = ga::demo::readReplayText(path, GAMaximumDemoReplayBytes, token);
-        auto recipe = codec.decode(text, token);
+        auto recipe = codec.decode(ga::demo::readReplayText(path, GAMaximumDemoReplayBytes, token), token);
+        if (!csv.empty())
+        {
+            const auto poses = gaReadLegacyPoseCsv(ga::demo::readReplayText(csv, GAMaximumDemoReplayBytes, token), token);
+            return gaApplyLegacyStaticPoses(std::move(recipe), poses, token);
+        }
         recipe.metadata.parameters["replayed"] = true;
         return recipe;
-    }, {"replay", {{"replayed", true}}});
+    }, {scenario, {{"replayed", true}}});
 }

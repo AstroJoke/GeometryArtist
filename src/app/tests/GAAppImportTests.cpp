@@ -14,6 +14,7 @@
 #include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
+#include "GASphereDemoRecipe.h"
 #include "GAMeshCarvingRecipe.h"
 #include <algorithm>
 #include <cmath>
@@ -115,6 +116,43 @@ QByteArray cubeOff(double lo, double hi)
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+void checkLegacyStaticCsv(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Legacy CSV plugin");
+    const auto base = root + QString::fromUtf8("/旧轨迹模板.gademo");
+    const auto csv = root + QString::fromUtf8("/旧轨迹 输入.csv");
+    fixture(base, QByteArray::fromStdString(gaDemoReplay(gaSphereDemoRecipe({1, 0}))));
+    fixture(csv, "id,tx,ty,tz,qx,qy,qz,qw,cut\n0,20,20,20,0,0,0,1,1\n");
+    check(window.findChild<QAction*>("actionRunLegacyStaticCsv"), "Legacy CSV menu missing");
+    check(window.runDemoReplay(base, csv), "Legacy CSV not accepted for background loading");
+    check(!window.runDemoReplay(base, csv), "Concurrent legacy CSV accepted");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1 &&
+              window.displayedMeshCount() == 1,
+          "Legacy static cut failed or inferred connecting sweep");
+    const auto converted = root + QString::fromUtf8("/转换后.gademo");
+    check(window.exportDemoReplay(converted), "Accepted legacy inputs not exportable");
+    QFile saved(converted);
+    check(saved.open(QIODevice::ReadOnly), "Converted replay missing");
+    const auto text = saved.readAll();
+    const auto recipe = gaReadDemoReplay({text.constData(), static_cast<std::size_t>(text.size())});
+    check(recipe.metadata.scenario == "legacy_static_csv" && recipe.motion.waypoints.size() == 1 &&
+              recipe.motion.waypoints.front().translation.x == 20,
+          "Converted replay omitted actual CSV input");
+    const auto camera = window.spatialCameraMatrix();
+    fixture(csv, "id,tx,ty,tz,qx,qy,qz,qw,cut\n0,0,0,0,0,0,0,1,0\n");
+    check(window.runDemoReplay(base, csv), "Unsupported CSV not checked in worker");
+    finishPreview(window);
+    check(window.statusBar()->currentMessage().contains("cut=1") && window.displayedMeshCount() == 1 &&
+              window.spatialCameraMatrix() == camera,
+          "Rejected CSV changed preview/camera");
+    check(QFile::remove(csv), "Cannot remove CSV fixture");
+    check(window.runDemoReplay(converted), "Converted replay still needs legacy CSV");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1, "Converted replay failed");
+}
+
 void checkJogInput()
 {
     QObject owner, viewport, native;
@@ -1932,6 +1970,11 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (argc >= 3 && application.arguments().contains("--legacy-static-csv"))
+        {
+            checkLegacyStaticCsv(QString::fromUtf8(argv[1]), temporary.path());
+            return 0;
+        }
         if (argc >= 3 && application.arguments().contains("--keyboard-jog"))
         {
             checkJogInput();

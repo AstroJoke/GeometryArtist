@@ -1,4 +1,5 @@
 #include "GADemoReplay.h"
+#include "GALegacyPoseCsv.h"
 #include "GAMeshDataObject.h"
 #include "GARandomDemoRecipe.h"
 #include "GASphereDemoRecipe.h"
@@ -61,6 +62,73 @@ struct Comma : std::numpunct<char>
 {
     char do_decimal_point() const override { return ','; }
 };
+
+void legacyCsv()
+{
+    const std::string header = "id,tx,ty,tz,qx,qy,qz,qw,cut";
+    const auto text = header + "\n0,0.125,0,0,0,0,0,2,1\n1,1,2,3,0,0,0,1,1\n";
+    const auto rows = gaReadLegacyPoseCsv(text);
+    check(rows.version == 1 && rows.rows.size() == 2 && rows.rows[0].pose.rotation.w == 2 &&
+              rows.rows[0].pose.translation.x == .125,
+          "CSV parsing changed stored coefficients");
+    auto base = gaSphereDemoRecipe({1, 0});
+    base.stockPrecision = GAGeometryInputPrecision{100};
+    base.motion.sourcePrecision = GAGeometryInputPrecision{1000};
+    base.motion.posePrecision = {1000, 1000000};
+    const auto adapted = gaApplyLegacyStaticPoses(base, rows);
+    check(adapted.stockPrecision == base.stockPrecision && adapted.motion.sourcePrecision == base.motion.sourcePrecision &&
+              adapted.motion.posePrecision == base.motion.posePrecision && adapted.stock == base.stock && adapted.operand == base.operand && adapted.partitionDepth == 0 &&
+              adapted.motion.waypoints.size() == 2 && adapted.motion.operations.empty() &&
+              adapted.motion.parentToScene.steps.empty() &&
+              adapted.motion.policy.mode == GASpatialPoseSequenceMode::IndependentPlacements &&
+              adapted.metadata.scenario == "legacy_static_csv" && !adapted.metadata.parameters.contains("level"),
+          "Legacy conversion changed sources or retained stale trajectory metadata");
+    const auto roundTrip = gaReadDemoReplay(gaDemoReplay(adapted));
+    check(roundTrip.motion.waypoints[0].rotation.w == 2 && roundTrip.motion.waypoints.size() == 2,
+          "Converted replay lost CSV inputs");
+    const auto v2 = gaReadLegacyPoseCsv(header + ",sweep\r\n0,0,0,0,0,0,0,1,0,0\r\n1,1,0,0,0,0,0,1,1,1\r\n");
+    check(v2.version == 2 && !v2.rows[0].cut && v2.rows[1].sweep, "Mixed CSV flags not preserved by parser");
+    rejected(
+        [&]
+        {
+            (void)gaApplyLegacyStaticPoses(base, v2);
+        });
+    auto cutAndSweep = v2;
+    cutAndSweep.rows.front().cut = true;
+    rejected([&] { (void)gaApplyLegacyStaticPoses(base, cutAndSweep); });
+    check(gaReadLegacyPoseCsv(std::string("\xef\xbb\xbf") + text).rows.size() == 2, "UTF-8 BOM unsupported");
+    for (const auto& bad :
+         {std::string{}, header, header + "\n\n", header + "\n1,0,0,0,0,0,0,1,1", header + "\n0,nan,0,0,0,0,0,1,1",
+          header + "\n0,0,0,0,0,0,0,0,1", header + "\n0,0,0,0,0,0,0,1,2", header + "\n0,0,0,0,0,0,0,1,1,0",
+          header + ",sweep\n0,0,0,0,0,0,0,1,1,1", header + ",sweep\n0,0,0,0,0,0,0,1,1,0\n1,1,0,0,1,0,0,0,1,1"})
+        rejected(
+            [&]
+            {
+                (void)gaReadLegacyPoseCsv(bad);
+            });
+    rejected(
+        [&]
+        {
+            (void)gaReadLegacyPoseCsv(std::string(GAMaximumDemoReplayBytes + 1, 'x'));
+        });
+    std::stop_source stop;
+    stop.request_stop();
+    bool cancelled = false;
+    try
+    {
+        (void)gaReadLegacyPoseCsv(text, stop.get_token());
+    }
+    catch (const std::runtime_error&)
+    {
+        cancelled = true;
+    }
+    check(cancelled, "Cancelled CSV parse continued");
+    const auto old = std::locale();
+    std::locale::global(std::locale(old, new Comma));
+    const auto localized = gaReadLegacyPoseCsv(text);
+    std::locale::global(old);
+    check(localized.rows[0].pose.translation.x == .125, "CSV depends on process locale");
+}
 
 void format()
 {
@@ -233,6 +301,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
             return 0;
         }
 #endif
+        legacyCsv();
         format();
         precisionFormat();
     }

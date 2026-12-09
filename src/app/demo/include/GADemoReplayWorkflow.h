@@ -11,7 +11,8 @@ public:
     std::string save(const IGADemoRun& run) const;
     bool start(std::string_view text, GACuttingDemoController& execution) const;
 
-    bool startFile(std::filesystem::path path, GACuttingDemoController& execution) const;
+    bool startFile(std::filesystem::path path, GACuttingDemoController& execution,
+                   std::filesystem::path legacyStaticPoses = {}) const;
 
 private:
     const IGADemoReplayCodec& codec_;

@@ -210,6 +210,27 @@ void addDemoMenuActions(GeometryArtistMain& window, QMenu& file, QMenu& edit)
                 if (!path.isEmpty())
                     (void)window.runDemoReplay(path);
             });
+    auto* legacy = new QAction(GeometryArtistMain::tr("Run legacy static pose CSV..."), &window);
+    legacy->setObjectName("actionRunLegacyStaticCsv");
+    legacy->setToolTip(GeometryArtistMain::tr(
+        "Replaces the preview with the template stock and cuts at each absolute CSV pose."));
+    edit.addAction(legacy);
+    QObject::connect(legacy, &QAction::triggered, &window,
+            [&window]
+            {
+                if (window.spatialPreviewPending())
+                    return;
+                const auto base = QFileDialog::getOpenFileName(
+                    &window, GeometryArtistMain::tr("Select stock/tool template (replaces preview)"), {},
+                    GeometryArtistMain::tr("GA replay (*.gademo)"));
+                if (base.isEmpty())
+                    return;
+                const auto csv = QFileDialog::getOpenFileName(
+                    &window, GeometryArtistMain::tr("Select legacy static poses (cut=1, sweep=0)"), {},
+                    GeometryArtistMain::tr("Legacy pose CSV (*.csv)"));
+                if (!csv.isEmpty())
+                    (void)window.runDemoReplay(base, csv);
+            });
     auto* exportDemo = new QAction(GeometryArtistMain::tr("Export last demo replay..."), &window);
     exportDemo->setObjectName("actionExportDemoReplay");
     file.addAction(exportDemo);

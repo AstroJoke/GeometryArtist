@@ -1,0 +1,20 @@
+#pragma once
+#include "GADemoReplay.h"
+
+#include <vector>
+
+struct GALegacyPoseRow
+{
+    ga::coordinates::RigidPose pose;
+    bool cut = true, sweep = false;
+};
+struct GALegacyPoseCsv
+{
+    unsigned version = 1;
+    std::vector<GALegacyPoseRow> rows;
+};
+// Parsing validates the pose and preserves its original coefficients.
+GALegacyPoseCsv gaReadLegacyPoseCsv(std::string_view text, std::stop_token token = {});
+// Each row becomes an independent placement of the template cutter in world coordinates.
+GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
+                                           std::stop_token token = {});
