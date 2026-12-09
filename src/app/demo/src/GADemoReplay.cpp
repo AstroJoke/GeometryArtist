@@ -182,6 +182,7 @@ void validMotion(const GASpatialPreviewMotion& motion)
 }
 void validOperation(const GASpatialPoseOperation& op)
 {
+    require(!op.translationEndpoints, "Demo replay cannot yet encode sweep endpoints");
     require(op.cut || op.operation == GASpatialMotionOperation::Placement, "Non-cut operations must be placements");
     validPose(op.pose);
     validVector(op.translation);

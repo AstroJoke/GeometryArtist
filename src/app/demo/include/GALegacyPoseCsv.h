@@ -3,7 +3,7 @@
 
 #include <vector>
 
-enum class GALegacyPoseReplayMode { StaticCuts, Placements };
+enum class GALegacyPoseReplayMode { StaticCuts, Placements, TranslationSweeps };
 
 struct GALegacyPoseRow
 {
@@ -22,3 +22,6 @@ GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GAL
                                            std::stop_token token = {});
 GACuttingDemoRecipe gaApplyLegacyPlacementPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
                                                std::stop_token token = {});
+// A marked sweep joins the preceding position to this cutting pose in scene coordinates.
+GACuttingDemoRecipe gaApplyLegacyMotionPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
+                                             std::stop_token token = {});

@@ -63,6 +63,45 @@ struct Comma : std::numpunct<char>
     char do_decimal_point() const override { return ','; }
 };
 
+GALegacyPoseCsv adjacentPoses()
+{
+    return gaReadLegacyPoseCsv("id,tx,ty,tz,qx,qy,qz,qw,cut,sweep\n"
+                               "0,-3,7,1,0,0,0,1,0,0\n"
+                               "1,18014398509481984,2,3,0,0,0,1,1,0\n"
+                               "2,0.25,2,3,0,0,0,-1,1,1\n"
+                               "3,10,2,3,0,0,0,1,1,0\n");
+}
+
+void adjacentSweeps()
+{
+    const auto base = gaSphereDemoRecipe({1, 0});
+    const auto rows = adjacentPoses();
+    const auto recipe = gaApplyLegacyMotionPoses(base, rows);
+    const auto& ops = recipe.motion.operations;
+    check(ops.size() == rows.rows.size() && !ops.front().cut && !ops[1].translationEndpoints &&
+              !ops.back().translationEndpoints && ops.back().operation == GASpatialMotionOperation::Placement,
+          "Adjacent placements were joined without a sweep flag");
+    const auto& sweep = ops[2];
+    check(sweep.cut && sweep.operation == GASpatialMotionOperation::ConvexTranslation && sweep.translationEndpoints &&
+              sweep.translationEndpoints->from.x == rows.rows[1].pose.translation.x &&
+              sweep.translationEndpoints->to.x == .25 && sweep.pose.translation.x == sweep.translationEndpoints->from.x &&
+              sweep.pose.rotation.w == -1 && sweep.translation.x == 0,
+          "Sweep lost the preceding position, current orientation or endpoint");
+    rejected([&] { (void)gaDemoReplay(recipe); });
+    auto bad = rows;
+    bad.rows[2].cut = false;
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+    bad = rows;
+    bad.rows.front().sweep = bad.rows.front().cut = true;
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+    bad = rows;
+    bad.rows[2].pose.rotation = {1, 0, 0, 0};
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+    bad = rows;
+    bad.version = 1;
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+}
+
 void legacyCsv()
 {
     const std::string header = "id,tx,ty,tz,qx,qy,qz,qw,cut";
@@ -279,6 +318,27 @@ std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe, bool ba
     check(!points.empty(), "Empty cut result");
     return points;
 }
+void adjacentSweepRequest()
+{
+    auto base = gaSphereDemoRecipe({1, 0});
+    base.motion.posePrecision = {0, 16};
+    const auto recipe = gaApplyLegacyMotionPoses(base, adjacentPoses());
+    GACgalSpatialGeometryAdapter geometry;
+    const auto cube = geometry.importGeometry(*recipe.stock);
+    check(cube.geometry && cube.geometry->bounds(), "Adjacent sweep fixture has no bounds");
+    const auto& motion = recipe.motion;
+    GASpatialPoseSequence sequence(cube.geometry, motion.sourceFrame, motion.parentToScene, motion.operations,
+                                   motion.policy.maximumSamples, motion.posePrecision);
+    const auto request = sequence.request(2);
+    check(request.translationEndpoints && request.translationEndpoints->from.x == 0x1p54 &&
+              request.translationEndpoints->to.x == .25 && request.localToScene.steps.front().precision == motion.posePrecision,
+          "Sequence lost the input endpoints or placement precision");
+    GACgalSpatialMotionAdapter backend;
+    const auto swept = backend.prepare(request);
+    const double expectedMinX = cube.geometry->bounds()->min[0] + .25;
+    check(swept.geometry && swept.geometry->bounds() && swept.geometry->bounds()->min[0] == expectedMinX,
+          "Sweep missed the fractional endpoint");
+}
 void precisionCuts()
 {
     auto recipe = gaSphereDemoRecipe({1, 0});
@@ -320,11 +380,13 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
         {
             for (const auto& recipe : {gaSphereDemoRecipe({1, 0}), mixedRecipe()})
                 check(cut(recipe) == cut(gaReadDemoReplay(gaDemoReplay(recipe))), "Replay produced different geometry");
+            adjacentSweepRequest();
             precisionCuts();
             return 0;
         }
 #endif
         legacyCsv();
+        adjacentSweeps();
         format();
         precisionFormat();
     }

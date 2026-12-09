@@ -99,8 +99,8 @@ GALegacyPoseCsv gaReadLegacyPoseCsv(std::string_view text, std::stop_token token
 }
 namespace
 {
-GACuttingDemoRecipe applyPlacements(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
-                                   GALegacyPoseReplayMode mode, std::stop_token token)
+GACuttingDemoRecipe applyTrajectory(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv,
+                                    GALegacyPoseReplayMode mode, std::stop_token token)
 {
     require(csv.version == 1 || csv.version == 2, "Unsupported legacy CSV version");
     require(!csv.rows.empty() && csv.rows.size() <= GAMaximumDemoReplayOperations, "Invalid legacy pose count");
@@ -116,8 +116,9 @@ GACuttingDemoRecipe applyPlacements(GACuttingDemoRecipe base, const GALegacyPose
         motion.waypoints.reserve(csv.rows.size());
     else
         motion.operations.reserve(csv.rows.size());
-    for (const auto& row : csv.rows)
+    for (std::size_t i = 0; i < csv.rows.size(); ++i)
     {
+        const auto& row = csv.rows[i];
         ga::demo::checkReplayCancelled(token);
         validate(row);
         if (staticCuts)
@@ -127,13 +128,26 @@ GACuttingDemoRecipe applyPlacements(GACuttingDemoRecipe base, const GALegacyPose
         }
         else
         {
-            require(!row.sweep, "Legacy placement replay requires sweep=0");
-            motion.operations.push_back({row.pose, GASpatialMotionOperation::Placement, {}, row.cut});
+            GASpatialPoseOperation op{row.pose, GASpatialMotionOperation::Placement, {}, row.cut};
+            if (row.sweep)
+            {
+                require(mode == GALegacyPoseReplayMode::TranslationSweeps, "Legacy placement replay requires sweep=0");
+                require(csv.version == 2 && i > 0 && row.cut, "Legacy sweep needs v2, a predecessor and enabled cut");
+                const auto& previous = csv.rows[i - 1].pose;
+                require(ga::coordinates::sameOrientation(previous.rotation, row.pose.rotation),
+                        "Legacy translation sweep cannot rotate");
+                op.pose.translation = previous.translation;
+                op.operation = GASpatialMotionOperation::ConvexTranslation;
+                op.translationEndpoints = GASpatialTranslationEndpoints{previous.translation, row.pose.translation};
+            }
+            motion.operations.push_back(op);
         }
     }
     // Describe the CSV trajectory and retain the template scenario as provenance.
     const auto scenario = base.metadata.scenario;
-    base.metadata = {staticCuts ? "legacy_static_csv" : "legacy_placement_csv",
+    const auto scenarioName = staticCuts ? "legacy_static_csv"
+                            : mode == GALegacyPoseReplayMode::TranslationSweeps ? "legacy_motion_csv" : "legacy_placement_csv";
+    base.metadata = {scenarioName,
                      {{"base_scenario", scenario},
                       {"legacy_csv_version", std::uint64_t(csv.version)},
                       {"legacy_csv_rows", std::uint64_t(csv.rows.size())},
@@ -146,10 +160,15 @@ GACuttingDemoRecipe applyPlacements(GACuttingDemoRecipe base, const GALegacyPose
 
 GACuttingDemoRecipe gaApplyLegacyStaticPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv, std::stop_token token)
 {
-    return applyPlacements(std::move(base), csv, GALegacyPoseReplayMode::StaticCuts, token);
+    return applyTrajectory(std::move(base), csv, GALegacyPoseReplayMode::StaticCuts, token);
 }
 
 GACuttingDemoRecipe gaApplyLegacyPlacementPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv, std::stop_token token)
 {
-    return applyPlacements(std::move(base), csv, GALegacyPoseReplayMode::Placements, token);
+    return applyTrajectory(std::move(base), csv, GALegacyPoseReplayMode::Placements, token);
+}
+
+GACuttingDemoRecipe gaApplyLegacyMotionPoses(GACuttingDemoRecipe base, const GALegacyPoseCsv& csv, std::stop_token token)
+{
+    return applyTrajectory(std::move(base), csv, GALegacyPoseReplayMode::TranslationSweeps, token);
 }

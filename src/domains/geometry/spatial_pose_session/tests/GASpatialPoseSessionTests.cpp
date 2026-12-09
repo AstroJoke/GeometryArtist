@@ -416,6 +416,15 @@ void explicitOperations()
         }
     };
     auto bad = operations;
+    bad[1].translationEndpoints = GASpatialTranslationEndpoints{{1, 0, 0}, {2, 0, 0}};
+    require(rejected(bad), "Sequence accepted both a displacement and endpoints");
+    bad[1].translation = {};
+    bad[1].translationEndpoints->to.z = std::numeric_limits<double>::infinity();
+    require(rejected(bad), "Sequence accepted a nonfinite endpoint");
+    bad = operations;
+    bad[0].translationEndpoints = GASpatialTranslationEndpoints{};
+    require(rejected(bad), "Placement accepted sweep endpoints");
+    bad = operations;
     bad[0].translation.x = 1;
     require(rejected(bad), "Placement ignored displacement");
     bad = operations;
