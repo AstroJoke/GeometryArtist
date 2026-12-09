@@ -881,10 +881,88 @@ void nonCutSequence()
             "Mixed sequence removed material at non-cut pose");
     require(model.captureOperand()->prepare(*motion).geometry->bounds()->min[0] == 1 &&
                 model.capturePositionedOperand()->prepare(*motion).geometry->bounds()->min[0] == 0 &&
-                model.operandDisplay()->model.elements[12] == 0,
-            "Noncut endpoint overwrote last cut or failed active display");
+                model.operandDisplay()->model.elements[12] == 1 && model.operandDisplay()->sample == 1,
+            "Move-only step replaced the published cutting overlay");
     require(gaPoseReportJson(state).find("\"cut\": false") != std::string::npos,
             "Slow diagnostics lost noncut identity");
+}
+void publishedSweepEndpoint()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true, true});
+    const auto settle = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        model.poll();
+        require(model.error().empty(), "Endpoint preview failed");
+    };
+    require(model.load(cube(0, 2)), "Load endpoint stock");
+    settle();
+    require(model.subdivide(1), "Partition endpoint stock");
+    settle();
+    GASpatialPreviewMotion moves;
+    moves.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    GASpatialPoseOperation sweep{{}, GASpatialMotionOperation::ConvexTranslation};
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{}, {2, 0, 0}};
+    moves.operations = {sweep};
+    require(model.runPoses(cube(0, 1), moves), "Run endpoint sweep");
+    settle();
+    const auto state = model.poseState();
+    require(state.published == 1 && model.frame().meshes.size() == 6 && state.latest &&
+                state.latest->translationEndpoints && state.latest->translationEndpoints->to.x == 2,
+            "Published sweep lost its cutting segment or endpoints");
+
+    moves.posePrecision = {10, 0};
+    sweep.pose.translation.x = .14;
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{.14, 0, 0}, {.26, 0, 0}};
+    moves.operations = {sweep};
+    require(model.runPoses(cube(0, 1), moves), "Run quantized endpoint sweep");
+    settle();
+    const auto path = model.workflowView(GASpatialWorkflowStep::Toolpath);
+    require(!path.frame.meshes.empty() && path.frame.meshes.front().geometry->lines.at(1).position[0] == .3f,
+            "Toolpath ends at a different position from the cut");
+    const auto cut = model.operandDisplay();
+    require(cut && cut->model.elements[12] == .3f && cut->sceneRevision == model.captureMesh().revision(),
+            "Cutting wireframe lost the rounded endpoint or scene revision");
+
+    moves.operations = {{{{8, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}, false}};
+    require(model.runPoses(cube(0, .5), moves), "Move a different tool after cutting");
+    settle();
+    const auto held = model.captureOperand();
+    const auto current = model.capturePositionedOperand();
+    const auto overlay = model.operandDisplay();
+    require(held && current && held->request().source != current->request().source &&
+                current->prepare(*motion).geometry->bounds()->min[0] == 8 &&
+                overlay && overlay->geometry == cut->geometry && overlay->model == cut->model,
+            "Move-only step changed the last cutting tool or pose");
+    const auto mesh = held->buildExportMesh(*motion, *backend);
+    require(std::abs(signedVolume(*mesh) - 1) < VolumeTolerance, "Exported a sweep hull instead of the cutter");
+    const auto v = mesh->view();
+    bool left = false, right = false;
+    for (std::size_t i = 0; i < v.vertexCount; ++i)
+    {
+        const double x = v.positions[CoordinateCount * i];
+        require(std::abs(x - .3) < 1e-12 || std::abs(x - 1.3) < 1e-12, "Exported cutter at the wrong endpoint");
+        left |= std::abs(x - .3) < 1e-12;
+        right |= std::abs(x - 1.3) < 1e-12;
+    }
+    require(left && right, "Export lost an endpoint face");
+
+    // Rebasing the two original positions must keep the fractional end after a large start.
+    moves.posePrecision = {};
+    sweep.pose.translation.x = 0x1p54;
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{0x1p54, 0, 0}, {.25, 0, 0}};
+    moves.operations = {sweep};
+    require(model.runPoses(cube(0, 1), moves), "Run large-coordinate sweep");
+    settle();
+    require(model.operandDisplay()->model.elements[12] == .25f &&
+                model.captureOperand()->prepare(*motion).geometry->bounds()->min[0] == .25,
+            "Large-coordinate sweep rounded away the published fractional endpoint");
 }
 void mergePartitions()
 {
@@ -1272,6 +1350,7 @@ int main()
         nonconvexEndpointJog();
         mergePartitions();
         nonCutSequence();
+        publishedSweepEndpoint();
         stockPlacement();
         operandPoseDisplay();
     }

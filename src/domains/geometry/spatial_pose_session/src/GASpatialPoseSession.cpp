@@ -175,7 +175,8 @@ public:
             callback([&]
             {
                 const auto& op = sequence->operation(sampledIndex);
-                progress({report.sequence, sampledIndex, op.pose, std::move(step), op.operation, op.translation, op.cut});
+                progress({report.sequence, sampledIndex, op.pose, std::move(step), op.operation, op.translation,
+                          op.cut, op.translationEndpoints});
             });
     }
     std::shared_ptr<const IGASpatialMotionBackend> motion;

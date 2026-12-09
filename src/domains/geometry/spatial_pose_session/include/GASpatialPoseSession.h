@@ -18,6 +18,7 @@ struct GASpatialPoseProgress
     GASpatialMotionOperation operation = GASpatialMotionOperation::Placement;
     ga::coordinates::Vector3 translation{};
     bool cut = true;
+    std::optional<GASpatialTranslationEndpoints> translationEndpoints = std::nullopt;
 };
 struct GASpatialPoseOperationCounts
 {

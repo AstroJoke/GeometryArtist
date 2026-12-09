@@ -59,8 +59,9 @@ public:
     GASpatialPreviewDisplayPolicy displayPolicy;
     std::optional<GASpatialOperandSnapshot> positionedOperand;
     std::optional<GASpatialOperandSnapshot> lastCutOperand;
-    std::optional<GASpatialOperandDisplay> desiredOperand, publishedOperand;
-    std::string desiredOperandError, publishedOperandError;
+    std::optional<GASpatialOperandDisplay> desiredOperand, lastCutDisplay, publishedOperand;
+    std::string desiredOperandError, lastCutDisplayError, publishedOperandError;
+    bool showLastCut = false;
     bool operandDirty = false;
     GASpatialWorkflowView stockView, cutterView, pathView;
     bool workflowChanged = false;
@@ -82,11 +83,9 @@ public:
 
     void updateOperand(const ImportJob& job, std::optional<std::size_t> sample = {})
     {
+        showLastCut = sample && !job.sequence->operation(*sample).cut && lastCutOperand.has_value();
         if (sample)
-        {
-            const auto request = job.sequence->request(*sample);
-            positionedOperand.emplace(request.source, request.localToScene, request.translation, request.translationDenominator);
-        }
+            positionedOperand.emplace(job.result.geometry, gaSpatialOperandEndPlacement(job.sequence->request(*sample)));
         else if (job.placement)
             positionedOperand = job.placement;
         else
@@ -118,6 +117,8 @@ public:
     {
         updateOperand(job, sample);
         lastCutOperand = positionedOperand;
+        lastCutDisplay = desiredOperand;
+        lastCutDisplayError = desiredOperandError;
     }
     std::uint64_t requestRevision = 0;
     GASpatialPreviewPoseState poseState;
@@ -628,6 +629,9 @@ bool GASpatialPreviewSession::poll()
                 impl_->pathView = {};
                 impl_->positionedOperand.reset();
                 impl_->lastCutOperand.reset();
+                impl_->lastCutDisplay.reset();
+                impl_->lastCutDisplayError.clear();
+                impl_->showLastCut = false;
                 impl_->desiredOperand.reset();
                 impl_->publishedOperand.reset();
                 impl_->desiredOperandError.clear();
@@ -658,8 +662,8 @@ bool GASpatialPreviewSession::poll()
     if ((changed || impl_->operandDirty) && impl_->display->revision() == impl_->scene->scene().revision())
     {
         const bool operandChanged = impl_->operandDirty;
-        impl_->publishedOperand = impl_->desiredOperand;
-        impl_->publishedOperandError = impl_->desiredOperandError;
+        impl_->publishedOperand = impl_->showLastCut ? impl_->lastCutDisplay : impl_->desiredOperand;
+        impl_->publishedOperandError = impl_->showLastCut ? impl_->lastCutDisplayError : impl_->desiredOperandError;
         if (impl_->publishedOperand)
             impl_->publishedOperand->sceneRevision = impl_->scene->scene().revision();
         impl_->operandDirty = false;
