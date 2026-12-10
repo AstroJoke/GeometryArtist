@@ -269,19 +269,13 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
                         {center, PassRotations[axis]}, GASpatialMotionOperation::Placement, {}};
                     if (adjacent)
                     {
-                        const auto start = lastSafe.translation;
-                        const auto a = exact(start, translationDenominator);
-                        Vector3 delta{center.x - start.x, center.y - start.y, center.z - start.z};
-                        if (translationDenominator)
+                        const auto start = exact(lastSafe.translation, translationDenominator);
+                        // Certify the same independently converted scene positions that the motion backend receives.
+                        if (start != exactCenter && clearTranslation(tree, start, exactCenter, radiusSquared,
+                                                                     p.maximumSweepRefinements, cancellation))
                         {
-                            const auto travel = exactCenter - a;
-                            delta = {CGAL::to_double(travel.x()), CGAL::to_double(travel.y()), CGAL::to_double(travel.z())};
-                        }
-                        // The worker converts the start and the submitted displacement separately.
-                        const auto b = a + (exact(delta, translationDenominator) - CGAL::ORIGIN);
-                        if (b != a && clearTranslation(tree, a, b, radiusSquared, p.maximumSweepRefinements, cancellation))
-                        {
-                            operation = {lastSafe, GASpatialMotionOperation::ConvexTranslation, delta};
+                            operation = {lastSafe, GASpatialMotionOperation::ConvexTranslation, {}, true,
+                                         GASpatialTranslationEndpoints{lastSafe.translation, center}};
                             ++result.statistics.translationSweeps;
                         }
                         else
