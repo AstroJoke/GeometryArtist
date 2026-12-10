@@ -1,15 +1,19 @@
 #include "GACgalGeometryTestMeshes.h"
 #include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialGeometryInternal.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GADataStore.h"
 #include "GASpatialBooleanSession.h"
 #include "GASpatialMotionPreparation.h"
 #include "GASpatialPoseSession.h"
 
+#include <array>
 #include <atomic>
+#include <barrier>
 #include <iostream>
 #include <limits>
 #include <thread>
+#include <vector>
 using namespace ga::cgal_test;
 using namespace ga::coordinates;
 namespace
@@ -34,6 +38,127 @@ void sameSet(const GACgalSpatialGeometryAdapter& backend, const GASpatialGeometr
     require(left.status == GAGeometryStatus::Success && right.status == GAGeometryStatus::Success &&
                 !left.geometry->bounds() && !right.geometry->bounds(),
             "Exact sets differ");
+}
+void convexityCertificateLifecycle()
+{
+    using namespace ga::cgal_spatial;
+    ConvexityCertificate certificate;
+    int attempts = 0;
+    auto failure = certificate.check(
+        [&]() -> ConvexityProof
+        {
+            ++attempts;
+            return {GAGeometryStatus::Failed, false, "retry"};
+        });
+    require(failure.status == GAGeometryStatus::Failed, "Proof error lost");
+    try
+    {
+        certificate.check(
+            [&]() -> ConvexityProof
+            {
+                ++attempts;
+                throw std::runtime_error("retry exception");
+            });
+    }
+    catch (const std::runtime_error&)
+    {
+    }
+    require(certificate
+                    .check(
+                        [&]() -> ConvexityProof
+                        {
+                            ++attempts;
+                            return {GAGeometryStatus::Success, false, {}};
+                        })
+                    .status == GAGeometryStatus::Success,
+            "Proof retry failed");
+    require(!certificate
+                    .check(
+                        [&]() -> ConvexityProof
+                        {
+                            ++attempts;
+                            return {GAGeometryStatus::Success, true, {}};
+                        })
+                    .convex &&
+                attempts == 3,
+            "Negative proof not cached or error poisoned cache");
+
+    ConvexityCertificate concurrent;
+    constexpr int ThreadCount = 4;
+    std::barrier start(ThreadCount);
+    std::atomic<int> evaluations = 0, successes = 0;
+    std::vector<std::jthread> threads;
+    for (int i = 0; i < ThreadCount; ++i)
+        threads.emplace_back(
+            [&]
+            {
+                start.arrive_and_wait();
+                const auto result = concurrent.check(
+                    [&]() -> ConvexityProof
+                    {
+                        ++evaluations;
+                        return {GAGeometryStatus::Success, true, {}};
+                    });
+                if (result.status == GAGeometryStatus::Success && result.convex)
+                    ++successes;
+            });
+    threads.clear();
+    require(evaluations == 1 && successes == ThreadCount, "Concurrent proof was repeated or incompletely published");
+}
+void requireCachedConvexity(const GASpatialGeometry& geometry, bool expected)
+{
+    using namespace ga::cgal_spatial;
+    const auto snapshot = std::dynamic_pointer_cast<const Snapshot>(geometry);
+    require(snapshot != nullptr, "Expected a CGAL snapshot");
+    const auto proof = snapshot->convexity.check([]() -> ConvexityProof
+    {
+        throw std::runtime_error("Sweep did not cache the source convexity");
+    });
+    require(proof.status == GAGeometryStatus::Success && proof.convex == expected, "Wrong cached convexity");
+}
+void sharedSnapshotSweeps()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    auto source = shape(geometry, 0, 3);
+    constexpr int ThreadCount = 4;
+    std::barrier start(ThreadCount);
+    std::array<GASpatialGeometryResult, ThreadCount> results;
+    std::vector<std::jthread> threads;
+    for (int i = 0; i < ThreadCount; ++i)
+        threads.emplace_back(
+            [&, i]
+            {
+                GACgalSpatialMotionAdapter motion;
+                GASpatialMotionRequest request;
+                request.source = source;
+                request.operation = GASpatialMotionOperation::ConvexTranslation;
+                request.translation = {0.5, 0, 0};
+                start.arrive_and_wait();
+                results[i] = motion.prepare(request);
+            });
+    threads.clear();
+    for (const auto& result : results)
+    {
+        require(result.status == GAGeometryStatus::Success && result.geometry, "Concurrent cached sweep failed");
+        sameSet(geometry, results.front().geometry, result.geometry);
+    }
+    requireCachedConvexity(source, true);
+    // A Boolean result is a new snapshot and must not inherit its convex parent's certificate.
+    const auto hollow = geometry.createWorker(shape(geometry, 1, 2))->difference(source);
+    require(hollow.status == GAGeometryStatus::Success, "Hollow cache fixture failed");
+    GASpatialMotionRequest request;
+    request.source = hollow.geometry;
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.translation = {0.5, 0, 0};
+    GACgalSpatialMotionAdapter motion;
+    for (int i = 0; i < 2; ++i)
+        require(motion.prepare(request).status == GAGeometryStatus::Unsupported, "Cached parent proof filled cavity");
+    requireCachedConvexity(hollow.geometry, false);
+    request.source = source;
+    const auto again = motion.prepare(request);
+    require(again.status == GAGeometryStatus::Success, "Independent snapshot poisoned certificate");
+    sameSet(geometry, results.front().geometry, again.geometry);
+    require(volume(source) == 27 && volume(hollow.geometry) == 26, "Proof modified source");
 }
 void placementAndBounds()
 {
@@ -479,6 +604,8 @@ int main()
 {
     try
     {
+        convexityCertificateLifecycle();
+        sharedSnapshotSweeps();
         placementAndBounds();
         quantizedEndpoints();
         absoluteEndpointPrecision();

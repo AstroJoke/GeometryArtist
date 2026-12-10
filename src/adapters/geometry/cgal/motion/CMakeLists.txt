@@ -14,7 +14,8 @@ if(MSVC)
 endif()
 if(BUILD_TESTING)
     add_executable(gaCgalSpatialMotionTests ${GA_CGAL_MOTION_TEST_SOURCES})
-    target_include_directories(gaCgalSpatialMotionTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../tests")
+    target_include_directories(gaCgalSpatialMotionTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../tests"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../spatial/src")
     target_link_libraries(gaCgalSpatialMotionTests PRIVATE GeometryArtist::CgalSpatialMotion GeometryArtist::CgalSpatialGeometry
         GeometryArtist::SpatialPoseSessionCore GeometryArtist::CoordinateCore)
     set_target_properties(gaCgalSpatialMotionTests PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF

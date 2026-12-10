@@ -2,6 +2,11 @@
 #include "GACgalGeometryAdapter.h"
 #include "IGASpatialGeometryBackend.h"
 
+#include <mutex>
+#include <optional>
+#include <string>
+#include <utility>
+
 namespace ga::cgal_spatial
 {
 struct HandleGuard
@@ -20,6 +25,31 @@ struct HandleGuard
     {
     }
 };
+// A successful evaluation can prove either convexity or nonconvexity; errors are retryable.
+struct ConvexityProof
+{
+    GAGeometryStatus status = GAGeometryStatus::Failed;
+    bool convex = false;
+    std::string message;
+};
+class ConvexityCertificate
+{
+public:
+    template <class Evaluate> ConvexityProof check(Evaluate&& evaluate) const
+    {
+        std::lock_guard lock(mutex_);
+        if (convex_.has_value())
+            return {GAGeometryStatus::Success, *convex_, {}};
+        auto result = std::forward<Evaluate>(evaluate)();
+        if (result.status == GAGeometryStatus::Success)
+            convex_ = result.convex;
+        return result;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    mutable std::optional<bool> convex_;
+};
 class Snapshot : public IGASpatialGeometrySnapshot
 {
 public:
@@ -34,6 +64,8 @@ public:
     GADataHandle exportGeometry(const char* name, GADataStore& destination) const override;
     const std::shared_ptr<GACgalGeometryAdapter> resource;
     const GAGeometryHandle handle;
+    // Owned by this immutable geometry version, never keyed by a recyclable handle or tool ID.
+    ConvexityCertificate convexity;
 
 private:
     const std::optional<ga::spatial_scene::Bounds> enclosure_;

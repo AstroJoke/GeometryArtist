@@ -120,15 +120,23 @@ GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotio
             return {GAGeometryStatus::Success, capture(resource, begin.output), {}};
 
         HandleGuard beginGuard(*resource, begin.output);
-        // A nonempty gap means the endpoint hull would fill a concavity or cavity.
-        const auto hull = resource->computeHull(&begin.output, 1);
-        if (hull.status != GAGeometryStatus::Success)
-            return failure(hull);
-        HandleGuard hullGuard(*resource, hull.output);
-        const auto gap = resource->apply(GABooleanOperation::Difference, hull.output, begin.output);
-        if (gap.status != GAGeometryStatus::Success)
-            return failure(gap);
-        if (capture(resource, gap.output)->bounds())
+        // Cache only the source-local proof; coordinate paths and sweep outputs remain request-specific.
+        const auto proof = source->convexity.check(
+            [&]() -> ConvexityProof
+            {
+                const auto hull = resource->computeHull(&copy.output, 1);
+                if (hull.status != GAGeometryStatus::Success)
+                    return {hull.status, false, hull.message ? hull.message : "Convexity hull failed"};
+                HandleGuard hullGuard(*resource, hull.output);
+                const auto gap = resource->apply(GABooleanOperation::Difference, hull.output, copy.output);
+                if (gap.status != GAGeometryStatus::Success)
+                    return {gap.status, false, gap.message ? gap.message : "Convexity difference failed"};
+                const auto gapSnapshot = capture(resource, gap.output);
+                return {GAGeometryStatus::Success, !gapSnapshot->bounds(), {}};
+            });
+        if (proof.status != GAGeometryStatus::Success)
+            return {proof.status, {}, proof.message};
+        if (!proof.convex)
             return {GAGeometryStatus::Unsupported, {}, "Translation hull requires convex geometry"};
 
         auto endPath = request.localToScene;
