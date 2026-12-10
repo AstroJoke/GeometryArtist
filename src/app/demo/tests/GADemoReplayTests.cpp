@@ -87,7 +87,9 @@ void adjacentSweeps()
               sweep.translationEndpoints->to.x == .25 && sweep.pose.translation.x == sweep.translationEndpoints->from.x &&
               sweep.pose.rotation.w == -1 && sweep.translation.x == 0,
           "Sweep lost the preceding position, current orientation or endpoint");
-    rejected([&] { (void)gaDemoReplay(recipe); });
+    const auto decoded = gaReadDemoReplay(gaDemoReplay(recipe));
+    check(decoded.motion.operations[2].translationEndpoints && !decoded.motion.operations.front().cut &&
+              !decoded.motion.operations.back().translationEndpoints, "Mixed sweep flags changed during replay");
     auto bad = rows;
     bad.rows[2].cut = false;
     rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
@@ -253,6 +255,50 @@ void format()
     rejected([&] { (void)gaDemoReplay(invalid); });
 }
 
+void endpointFormat()
+{
+    auto recipe = mixedRecipe();
+    auto& sweep = recipe.motion.operations.back();
+    sweep.translation = {};
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{0x1p54, -3.5, .125}, {.25, .12345678901234567, -7}};
+    for (unsigned version : {3u, 4u, 5u})
+    {
+        if (version >= 4)
+        {
+            recipe.stockPrecision = GAGeometryInputPrecision{0};
+            recipe.motion.sourcePrecision = GAGeometryInputPrecision{8};
+            recipe.motion.posePrecision = {0, 16};
+        }
+        if (version == 5)
+            recipe.stockPrecision.reset();
+        const auto text = gaDemoReplay(recipe);
+        const auto copy = gaReadDemoReplay(text);
+        const auto& endpoints = copy.motion.operations.back().translationEndpoints;
+        check(text.starts_with("GA_CUTTING_DEMO " + std::to_string(version) + "\n") &&
+                  endpoints && endpoints->from.x == 0x1p54 && endpoints->from.y == -3.5 && endpoints->from.z == .125 &&
+                  endpoints->to.x == .25 && endpoints->to.y == .12345678901234567 && endpoints->to.z == -7 &&
+                  !copy.motion.operations.front().translationEndpoints && copy.stockPrecision == recipe.stockPrecision &&
+                  copy.motion.sourcePrecision == recipe.motion.sourcePrecision && copy.motion.posePrecision == recipe.motion.posePrecision &&
+                  gaDemoReplay(copy) == text, "Endpoint replay changed coordinates, precision or schema");
+    }
+    const auto text = gaDemoReplay(recipe);
+    const auto sweepRow = text.rfind("\nT ");
+    check(sweepRow != std::string::npos, "Missing encoded sweep");
+    const auto beforeSweep = text.substr(0, sweepRow + 1);
+    for (const auto* row : {"T 0 0 0 0 0 0 1 0 0 0 1 2",
+                            "T 0 0 0 0 0 0 1 0 0 0 1 1 1 2 3 4 5",
+                            "T 0 0 0 0 0 0 1 0 0 0 1 1 1 2 3 4 5 nan",
+                            "T 0 0 0 0 0 0 1 1 0 0 1 1 0 0 0 1 0 0",
+                            "T 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0 0",
+                            "P 0 0 0 0 0 0 1 0 0 0 1 1 0 0 0 1 0 0"})
+        rejected([&] { (void)gaReadDemoReplay(beforeSweep + row + "\nEND\n"); });
+    sweep.translation.x = 1;
+    rejected([&] { (void)gaDemoReplay(recipe); });
+    sweep.translation.x = 0;
+    sweep.translationEndpoints->from.z = std::numeric_limits<double>::infinity();
+    rejected([&] { (void)gaDemoReplay(recipe); });
+}
+
 void precisionFormat()
 {
     using MeshPrecision = std::optional<GAGeometryInputPrecision>;
@@ -322,7 +368,7 @@ void adjacentSweepRequest()
 {
     auto base = gaSphereDemoRecipe({1, 0});
     base.motion.posePrecision = {0, 16};
-    const auto recipe = gaApplyLegacyMotionPoses(base, adjacentPoses());
+    const auto recipe = gaReadDemoReplay(gaDemoReplay(gaApplyLegacyMotionPoses(base, adjacentPoses())));
     GACgalSpatialGeometryAdapter geometry;
     const auto cube = geometry.importGeometry(*recipe.stock);
     check(cube.geometry && cube.geometry->bounds(), "Adjacent sweep fixture has no bounds");
@@ -338,6 +384,19 @@ void adjacentSweepRequest()
     const double expectedMinX = cube.geometry->bounds()->min[0] + .25;
     check(swept.geometry && swept.geometry->bounds() && swept.geometry->bounds()->min[0] == expectedMinX,
           "Sweep missed the fractional endpoint");
+}
+void replayEndpointCut()
+{
+    auto recipe = gaSphereDemoRecipe({1, 0});
+    recipe.operand = recipe.stock;
+    recipe.motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    recipe.motion.waypoints.clear();
+    GASpatialPoseOperation sweep{{{0x1p54, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation};
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{0x1p54, 0, 0}, {.25, 0, 0}};
+    recipe.motion.operations = {sweep};
+    const auto points = cut(gaReadDemoReplay(gaDemoReplay(recipe)), true);
+    check(points.front()[0] == -1.f && points.back()[0] == -.75f,
+          "Replayed sweep failed to leave the quarter-unit stock strip");
 }
 void precisionCuts()
 {
@@ -381,6 +440,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
             for (const auto& recipe : {gaSphereDemoRecipe({1, 0}), mixedRecipe()})
                 check(cut(recipe) == cut(gaReadDemoReplay(gaDemoReplay(recipe))), "Replay produced different geometry");
             adjacentSweepRequest();
+            replayEndpointCut();
             precisionCuts();
             return 0;
         }
@@ -389,6 +449,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
         adjacentSweeps();
         format();
         precisionFormat();
+        endpointFormat();
     }
     catch (const std::exception& error)
     {
