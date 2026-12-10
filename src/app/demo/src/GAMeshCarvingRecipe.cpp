@@ -175,13 +175,30 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
         radiusSquared =
             std::max(radiusSquared, K::FT(actual.x() * actual.x() + actual.y() * actual.y() + actual.z() * actual.z()));
     };
+    constexpr unsigned QuarterTurns = 4;
+    const double radius = p.toolRadius;
+    const std::array<std::array<double, 2>, QuarterTurns> axisPoints{{
+        {radius, 0}, {0, radius}, {-radius, 0}, {0, -radius}
+    }};
     for (unsigned ring = 0; ring < 2; ++ring)
+    {
+        const double z = (ring == 0 ? -.5 : .5) * p.toolHeight;
         for (unsigned i = 0; i < p.toolSegments; ++i)
         {
-            const double angle = 2 * std::numbers::pi * i / p.toolSegments;
-            vertex(p.toolRadius * std::cos(angle), p.toolRadius * std::sin(angle),
-                   (ring == 0 ? -.5 : .5) * p.toolHeight);
+            // Only an integral quarter turn lands on an axis.
+            const auto quarters = QuarterTurns * i;
+            if (quarters % p.toolSegments == 0)
+            {
+                const auto& xy = axisPoints[quarters / p.toolSegments];
+                vertex(xy[0], xy[1], z);
+            }
+            else
+            {
+                const double angle = 2 * std::numbers::pi * i / p.toolSegments;
+                vertex(radius * std::cos(angle), radius * std::sin(angle), z);
+            }
         }
+    }
     const auto n = p.toolSegments, bottom = 2 * n, top = bottom + 1;
     vertex(0, 0, -.5 * p.toolHeight);
     vertex(0, 0, .5 * p.toolHeight);

@@ -1,6 +1,6 @@
 #include "GABunnyDemoController.h"
 #include "GADemoReplay.h"
-#include "GADataObject.h"
+#include "GAMeshDataObject.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 
@@ -9,6 +9,7 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <numbers>
 #include <optional>
 #include <future>
 #include <stdexcept>
@@ -49,6 +50,40 @@ struct Fixture
         std::filesystem::remove(path, e);
     }
 };
+void checkCylinderRings(const std::filesystem::path& target, GAMeshCarvingPolicy policy)
+{
+    policy.sourcePrecision = {0};
+    policy.orientation = GACarvingOrientation::FixedZ;
+    for (const unsigned n : {9u, 10u, 16u})
+    {
+        policy.toolSegments = n;
+        const auto recipe = gaMeshCarvingRecipe(target, policy);
+        const auto& mesh = dynamic_cast<const GAMeshDataObject&>(*recipe.operand);
+        const auto view = mesh.view();
+        check(view.vertexCount == 2 * n + 2, "Unexpected cylinder vertex count");
+        for (unsigned ring = 0; ring < 2; ++ring)
+            for (unsigned i = 0; i < n; ++i)
+            {
+                const auto* point = view.positions + 3 * (ring * n + i);
+                check(point[2] == (ring == 0 ? -.5 : .5) * policy.toolHeight, "Incorrect cylinder ring height");
+                if (i == 0)
+                    check(point[0] == policy.toolRadius && point[1] == 0, "Inexact positive X vertex");
+                else if (2 * i == n)
+                    check(point[0] == -policy.toolRadius && point[1] == 0, "Inexact negative X vertex");
+                else if (4 * i == n)
+                    check(point[0] == 0 && point[1] == policy.toolRadius, "Inexact positive Y vertex");
+                else if (4 * i == 3 * n)
+                    check(point[0] == 0 && point[1] == -policy.toolRadius, "Inexact negative Y vertex");
+                else
+                {
+                    const double angle = 2 * std::numbers::pi * i / n;
+                    check(std::abs(point[0] - policy.toolRadius * std::cos(angle)) < 1e-14 &&
+                              std::abs(point[1] - policy.toolRadius * std::sin(angle)) < 1e-14,
+                          "Off-axis cylinder vertex moved");
+                }
+            }
+    }
+}
 void verify(const GAMeshCarvingRecipe& recipe)
 {
     check(!recipe.cancelled && !recipe.motion.operations.empty(), "No carving plan");
@@ -290,6 +325,7 @@ int main(int argc, char** argv)
                          {1, argc > 2 ? gaBunnyDetailPolicy(0) : policy});
             return 0;
         }
+        checkCylinderRings(fixture.path, policy);
         auto recipe = gaMeshCarvingRecipe(fixture.path, policy);
         verify(recipe);
         // The furthest rounded ring vertex has grid coordinates (11, 5, 8).
