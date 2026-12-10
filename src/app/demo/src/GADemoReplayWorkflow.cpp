@@ -26,21 +26,34 @@ bool GADemoReplayWorkflow::start(std::string_view text, GACuttingDemoController&
 bool GADemoReplayWorkflow::startFile(std::filesystem::path path, GACuttingDemoController& execution,
                                      std::filesystem::path legacyPoses, GALegacyPoseReplayMode mode) const
 {
-    if ((mode != GALegacyPoseReplayMode::StaticCuts && mode != GALegacyPoseReplayMode::Placements) ||
-        (mode == GALegacyPoseReplayMode::Placements && legacyPoses.empty()))
+    if (legacyPoses.empty() && mode != GALegacyPoseReplayMode::StaticCuts)
         return false;
-    const auto scenario = legacyPoses.empty() ? "replay" :
-                          mode == GALegacyPoseReplayMode::Placements ? "legacy_placement_csv" : "legacy_static_csv";
-    return execution.startBackground([&codec = codec_, path = std::move(path), csv = std::move(legacyPoses), mode]
+
+    auto adapt = &gaApplyLegacyStaticPoses;
+    const char* scenario = legacyPoses.empty() ? "replay" : "legacy_static_csv";
+    switch (mode)
+    {
+    case GALegacyPoseReplayMode::StaticCuts:
+        break;
+    case GALegacyPoseReplayMode::Placements:
+        adapt = &gaApplyLegacyPlacementPoses;
+        scenario = "legacy_placement_csv";
+        break;
+    case GALegacyPoseReplayMode::TranslationSweeps:
+        adapt = &gaApplyLegacyMotionPoses;
+        scenario = "legacy_motion_csv";
+        break;
+    default:
+        return false;
+    }
+    return execution.startBackground([&codec = codec_, path = std::move(path), csv = std::move(legacyPoses), adapt]
                                      (std::stop_token token)
     {
         auto recipe = codec.decode(ga::demo::readReplayText(path, GAMaximumDemoReplayBytes, token), token);
         if (!csv.empty())
         {
             const auto poses = gaReadLegacyPoseCsv(ga::demo::readReplayText(csv, GAMaximumDemoReplayBytes, token), token);
-            if (mode == GALegacyPoseReplayMode::Placements)
-                return gaApplyLegacyPlacementPoses(std::move(recipe), poses, token);
-            return gaApplyLegacyStaticPoses(std::move(recipe), poses, token);
+            return adapt(std::move(recipe), poses, token);
         }
         recipe.metadata.parameters["replayed"] = true;
         return recipe;

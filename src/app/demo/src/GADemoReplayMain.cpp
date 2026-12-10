@@ -45,7 +45,8 @@ std::string utf8(const std::filesystem::path& value)
 void help()
 {
     std::cout << "GeometryArtist_Replay --input <file.gademo|file.garandom> [--format json|md] [--timeout-ms N]\n"
-                 "Use --legacy-static-poses <poses.csv> or --legacy-placements <poses.csv> with a .gademo stock and cutter template.\n"
+                 "With a .gademo template, choose one CSV mode: --legacy-static-poses, --legacy-placements, or --legacy-motion.\n"
+                 "--legacy-motion <poses.csv> replays placements and fixed-orientation convex sweeps.\n"
                  "Replay writes one terminal summary to stdout; diagnostics go to stderr.\n"
                  "Timeout: 1..604800000 ms, cooperative cancellation followed by drain.\n"
                  "Exit codes: 0 completed, 2 invalid arguments, 3 execution/output failure, 4 cancelled.\n";
@@ -65,12 +66,14 @@ Options parse(const std::vector<std::filesystem::path>& args)
             inputSeen = true;
             result.input = value;
         }
-        else if ((option == "--legacy-static-poses" || option == "--legacy-placements") &&
+        else if ((option == "--legacy-static-poses" || option == "--legacy-placements" || option == "--legacy-motion") &&
                  result.legacyPoses.empty() && !value.empty())
         {
             result.legacyPoses = value;
-            result.legacyMode = option == "--legacy-placements" ? GALegacyPoseReplayMode::Placements
-                                                                : GALegacyPoseReplayMode::StaticCuts;
+            if (option == "--legacy-motion")
+                result.legacyMode = GALegacyPoseReplayMode::TranslationSweeps;
+            else if (option == "--legacy-placements")
+                result.legacyMode = GALegacyPoseReplayMode::Placements;
         }
         else if (option == "--format" && !formatSeen)
         {

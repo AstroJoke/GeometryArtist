@@ -162,7 +162,50 @@ void checkLegacyStaticCsv(const QString& plugin, const QString& root)
     check(window.runDemoReplay(moveReplay), "Non-cut standalone replay rejected");
     finishPreview(window);
     check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Non-cut roundtrip cut stock");
+    fixture(csv, "id,tx,ty,tz,qx,qy,qz,qw,cut,sweep\n0,4,0,0,0,0,0,1,0,0\n1,0.25,0,0,0,0,0,1,1,1\n");
+    auto* motion = window.findChild<QAction*>("actionRunLegacyMotionCsv");
+    auto* edit = window.findChild<QMenu*>("menuEdit");
+    check(motion && edit && edit->actions().contains(motion), "Motion CSV entry missing from Edit menu");
+    const auto selectInput = [](const QString& path, const QString& filter)
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return false;
+        if (dialog->acceptMode() != QFileDialog::AcceptOpen || !dialog->selectedNameFilter().contains(filter))
+        {
+            dialog->reject();
+            return false;
+        }
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+        if (!dialog->isVisible())
+            return true;
+        dialog->reject();
+        return false;
+    };
+    bool csvSelected = false;
+    QTimer::singleShot(0, &window, [&]
+    {
+        if (selectInput(base, "*.gademo"))
+            QTimer::singleShot(0, &window, [&] { csvSelected = selectInput(csv, "*.csv"); });
+    });
+    motion->trigger();
+    check(csvSelected && window.spatialPreviewPending(), "Legacy motion dialogs did not start background replay");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 2, "Legacy motion replay failed");
+    const auto sweepReplay = root + "/sweep.gademo";
+    check(window.exportDemoReplay(sweepReplay), "Cannot save accepted CSV sweep");
+    QFile sweepFile(sweepReplay);
+    check(sweepFile.open(QIODevice::ReadOnly), "Missing standalone motion replay");
+    const auto swept = gaReadDemoReplay(sweepFile.readAll().toStdString());
+    check(swept.metadata.scenario == "legacy_motion_csv" && swept.motion.operations.size() == 2 &&
+              !swept.motion.operations[0].cut && swept.motion.operations[1].translationEndpoints &&
+              swept.motion.operations[1].translationEndpoints->from.x == 4 &&
+              swept.motion.operations[1].translationEndpoints->to.x == .25, "Menu replay lost CSV sweep endpoints");
     check(QFile::remove(csv), "Cannot remove CSV fixture");
+    check(window.runDemoReplay(sweepReplay), "Standalone sweep still needs CSV");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 2, "Standalone sweep failed");
     check(window.runDemoReplay(converted), "Converted replay still needs legacy CSV");
     finishPreview(window);
     check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1, "Converted replay failed");
