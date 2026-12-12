@@ -39,6 +39,85 @@ void sameSet(const GACgalSpatialGeometryAdapter& backend, const GASpatialGeometr
                 !left.geometry->bounds() && !right.geometry->bounds(),
             "Exact sets differ");
 }
+// Independent reference retains endpoint solid reconstruction through the placement API.
+GASpatialGeometry referenceEndpointHull(const GASpatialMotionRequest& request)
+{
+    using namespace ga::cgal_spatial;
+    GACgalSpatialMotionAdapter motion;
+    auto start = request;
+    start.operation = GASpatialMotionOperation::Placement;
+    start.translation = {};
+    start.translationEndpoints.reset();
+    const auto begin = motion.prepare(start);
+    require(begin.status == GAGeometryStatus::Success, "Reference start failed");
+    if (request.translationEndpoints)
+    {
+        start.localToScene.steps.push_back(
+            {{request.translationEndpoints->from, {}}, true, {request.translationDenominator, 0}});
+        start.localToScene.steps.push_back(
+            {{request.translationEndpoints->to, {}}, false, {request.translationDenominator, 0}});
+    }
+    else
+        start.localToScene.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
+    const auto end = motion.prepare(start);
+    require(end.status == GAGeometryStatus::Success, "Reference end failed");
+    auto resource = std::make_shared<GACgalGeometryAdapter>();
+    const auto a = std::dynamic_pointer_cast<const Snapshot>(begin.geometry);
+    const auto b = std::dynamic_pointer_cast<const Snapshot>(end.geometry);
+    require(a && b, "Expected CGAL endpoint snapshots");
+    const auto left = resource->copyGeometryFrom(*a->resource, a->handle);
+    require(left.status == GAGeometryStatus::Success, "Reference start copy failed");
+    HandleGuard leftGuard(*resource, left.output);
+    const auto right = resource->copyGeometryFrom(*b->resource, b->handle);
+    require(right.status == GAGeometryStatus::Success, "Reference end copy failed");
+    HandleGuard rightGuard(*resource, right.output);
+    const std::array endpoints{left.output, right.output};
+    const auto result = resource->computeHull(endpoints.data(), endpoints.size());
+    require(result.status == GAGeometryStatus::Success, "Reference hull failed");
+    return capture(resource, result.output);
+}
+void directEndpointEquivalence()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    GACgalSpatialMotionAdapter motion;
+    const auto tool = geometry.importGeometry(*cylinder(), GAGeometryInputPrecision{1000000});
+    require(tool.status == GAGeometryStatus::Success, "Cylinder reference fixture failed");
+    GASpatialMotionRequest request;
+    request.source = tool.geometry;
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.localToScene.steps = {{{{.5, -.25, .125}, {.3, -.2, .7, .9}}, false, {1000000, 1000000000}}};
+    request.outputFromScene.steps = {{{{8, 3, -2}, {.2, .5, -.3, .7}}, true, {1000000, 1000000000}}};
+    request.translationDenominator = 1000000;
+    constexpr std::array<Vector3, 3> Displacements{{{.125, -.5, .75}, {-2, 0, 0}, {0, 0, 1e-6}}};
+    for (const auto& delta : Displacements)
+    {
+        request.translation = delta;
+        const auto direct = motion.prepare(request);
+        require(direct.status == GAGeometryStatus::Success && direct.geometry, "Direct endpoint sweep failed");
+        const auto enclosure = motion.enclose(request);
+        const auto bounds = direct.geometry->bounds();
+        require(enclosure && bounds && enclosure->contains(*bounds),
+                "Direct endpoint sweep failed or escaped enclosure");
+        sameSet(geometry, direct.geometry, referenceEndpointHull(request));
+    }
+    constexpr double Large = 18014398509481984.0;
+    request.translation = {};
+    request.translationEndpoints = GASpatialTranslationEndpoints{{Large, 3, 2}, {Large + 4, 3.5, 1}};
+    require(motion.prepare(request).status == GAGeometryStatus::InvalidArgument,
+            "Oversized quantized endpoint accepted");
+    request.translationDenominator = 0;
+    auto direct = motion.prepare(request);
+    require(direct.status == GAGeometryStatus::Success, "Direct absolute endpoints failed");
+    sameSet(geometry, direct.geometry, referenceEndpointHull(request));
+    // Exact empty geometry must remain a successful empty sweep, not a degenerate point hull error.
+    const auto empty = geometry.createWorker(tool.geometry)->difference(tool.geometry);
+    require(empty.status == GAGeometryStatus::Success && !empty.geometry->bounds(), "Empty fixture failed");
+    request.source = empty.geometry;
+    direct = motion.prepare(request);
+    require(direct.status == GAGeometryStatus::Success && direct.geometry && !direct.geometry->bounds(),
+            "Empty sweep failed");
+    sameSet(geometry, direct.geometry, referenceEndpointHull(request));
+}
 void convexityCertificateLifecycle()
 {
     using namespace ga::cgal_spatial;
@@ -604,6 +683,7 @@ int main()
 {
     try
     {
+        directEndpointEquivalence();
         convexityCertificateLifecycle();
         sharedSnapshotSweeps();
         placementAndBounds();

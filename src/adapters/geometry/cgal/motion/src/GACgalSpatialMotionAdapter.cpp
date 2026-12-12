@@ -5,12 +5,48 @@
 #include "GACgalInputPrecision.h"
 #include "GACgalSpatialGeometryInternal.h"
 
+#include <CGAL/convex_hull_3.h>
 #include <CGAL/number_utils.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <vector>
+
+// Private CGAL bridge: the caller has already proved source convexity.
+class GACgalSpatialMotionAccess
+{
+public:
+    static GAGeometryResult endpointHull(GACgalGeometryAdapter& resource, GAGeometryHandle source,
+                                         const ga::cgal_coordinates::Affine& begin,
+                                         const ga::cgal_coordinates::Affine& end)
+    {
+        using namespace ga::cgal_geometry;
+        std::lock_guard lock(resource.impl_->mutex);
+        const auto found = resource.impl_->resources.find(source);
+        if (found == resource.impl_->resources.end())
+            return {GAGeometryStatus::InvalidArgument, GAInvalidGeometryHandle, "Invalid sweep source"};
+        std::vector<Kernel::Point_3> points;
+        constexpr std::size_t EndpointCount = 2;
+        points.reserve(EndpointCount * found->second->number_of_vertices());
+        for (auto vertex = found->second->vertices_begin(); vertex != found->second->vertices_end(); ++vertex)
+        {
+            // Transform exact points, never Nef topology or rounded interchange coordinates.
+            points.push_back(begin.transform(vertex->point()));
+            points.push_back(end.transform(vertex->point()));
+        }
+        if (points.empty())
+            return {GAGeometryStatus::Success, resource.impl_->publish(std::make_unique<Nef>()), nullptr};
+
+        Mesh hull;
+        CGAL::convex_hull_3(points.begin(), points.end(), hull);
+        auto result = buildSolid(hull);
+        if (!result || result->is_empty())
+            return {GAGeometryStatus::InvalidGeometry, GAInvalidGeometryHandle, "Invalid endpoint hull"};
+        return {GAGeometryStatus::Success, resource.impl_->publish(std::move(result)), nullptr};
+    }
+};
 
 namespace
 {
@@ -110,16 +146,19 @@ GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotio
         if (copy.status != GAGeometryStatus::Success)
             return failure(copy);
         HandleGuard input(*resource, copy.output);
-        GACgalCoordinateAdapter placement(*resource);
         auto beginPath = request.localToScene;
-        beginPath.steps.insert(beginPath.steps.end(), request.outputFromScene.steps.begin(), request.outputFromScene.steps.end());
-        const auto begin = placement.createPlaced(copy.output, beginPath);
-        if (begin.status != GAGeometryStatus::Success)
-            return failure(begin);
+        beginPath.steps.insert(beginPath.steps.end(), request.outputFromScene.steps.begin(),
+                               request.outputFromScene.steps.end());
         if (request.operation == GASpatialMotionOperation::Placement || exactDisplacement(request) == CGAL::NULL_VECTOR)
+        {
+            GACgalCoordinateAdapter placement(*resource);
+            const auto begin = placement.createPlaced(copy.output, beginPath);
+            if (begin.status != GAGeometryStatus::Success)
+                return failure(begin);
             return {GAGeometryStatus::Success, capture(resource, begin.output), {}};
-
-        HandleGuard beginGuard(*resource, begin.output);
+        }
+        // Validate/compose the same captured path before the convexity proof, without a placed Nef.
+        const auto beginTransform = ga::cgal_coordinates::exactSnapshot(beginPath);
         // Cache only the source-local proof; coordinate paths and sweep outputs remain request-specific.
         const auto proof = source->convexity.check(
             [&]() -> ConvexityProof
@@ -150,13 +189,11 @@ GASpatialGeometryResult GACgalSpatialMotionAdapter::prepare(const GASpatialMotio
         }
         else
             endPath.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
-        endPath.steps.insert(endPath.steps.end(), request.outputFromScene.steps.begin(), request.outputFromScene.steps.end());
-        const auto end = placement.createPlaced(copy.output, endPath);
-        if (end.status != GAGeometryStatus::Success)
-            return failure(end);
-        HandleGuard endGuard(*resource, end.output);
-        const std::array endpoints{begin.output, end.output};
-        const auto swept = resource->computeHull(endpoints.data(), endpoints.size());
+        endPath.steps.insert(endPath.steps.end(), request.outputFromScene.steps.begin(),
+                             request.outputFromScene.steps.end());
+        const auto endTransform = ga::cgal_coordinates::exactSnapshot(endPath);
+        const auto swept =
+            GACgalSpatialMotionAccess::endpointHull(*resource, copy.output, beginTransform, endTransform);
         if (swept.status != GAGeometryStatus::Success)
             return failure(swept);
         return {GAGeometryStatus::Success, capture(resource, swept.output), {}};

@@ -51,6 +51,7 @@ public:
 
 private:
     friend class GACgalCoordinateAdapter;
+    friend class GACgalSpatialMotionAccess;
     friend class GACgalSpatialGeometryAccess;
     friend class GACgalSpatialCandidateAccess;
     friend class GACgalSpatialSubdivisionAccess;
