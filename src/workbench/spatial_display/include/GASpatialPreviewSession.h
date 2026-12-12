@@ -1,6 +1,6 @@
 #pragma once
 
-#include "GASpatialPoseSession.h"
+#include "GASpatialPoseDiagnostics.h"
 #include "GASpatialDisplayBridge.h"
 #include "GASpatialOperandDisplay.h"
 #include "GASpatialOperandSnapshot.h"
@@ -51,6 +51,7 @@ struct GASpatialPreviewPoseState
     std::size_t inputOperations = 0;
     std::optional<GAGeometryInputPrecision> sourcePrecision;
     ga::coordinates::PoseInputPrecision posePrecision;
+    GASpatialPoseDiagnostics diagnostics;
 };
 
 enum class GASpatialWorkflowStep { Stock, Cutter, Toolpath, MachinedStock };
@@ -68,7 +69,8 @@ public:
     GASpatialPreviewSession(std::shared_ptr<const IGASpatialGeometryBackend> backend,
                             GASpatialSessionPolicy policy = {}, ga::session::Wakeup wakeup = {},
                             std::shared_ptr<const IGASpatialMotionBackend> motion = {},
-                            GASpatialPreviewDisplayPolicy displayPolicy = {});
+                            GASpatialPreviewDisplayPolicy displayPolicy = {},
+                            GASpatialPoseDiagnosticPolicy diagnosticPolicy = {});
     ~GASpatialPreviewSession();
     GASpatialPreviewSession(const GASpatialPreviewSession&) = delete;
     GASpatialPreviewSession& operator=(const GASpatialPreviewSession&) = delete;
@@ -88,6 +90,9 @@ public:
     std::optional<GASpatialOperandSnapshot> captureOperand() const;
     std::optional<GASpatialOperandSnapshot> capturePositionedOperand() const;
     bool runPoses(std::shared_ptr<const GADataObject> data, GASpatialPreviewMotion motion);
+    bool runNativePoses(GASpatialGeometry source, GASpatialPreviewMotion motion);
+    // Increments for every accepted scene or operand change, including cuts that miss the stock.
+    std::uint64_t requestRevision() const;
     GASpatialPreviewPoseState poseState() const;
     bool subdivide(unsigned depth = 1);
     bool poll();   // True when a new frame is available.
@@ -107,7 +112,7 @@ public:
 private:
     bool submit(std::shared_ptr<const GADataObject> data, bool replace,
                 std::optional<GASpatialPreviewMotion> motion = {},
-                std::optional<GAGeometryInputPrecision> precision = {});
+                std::optional<GAGeometryInputPrecision> precision = {}, GASpatialGeometry source = {});
     bool submitPlacement(std::shared_ptr<const GADataObject> data, GASpatialGeometry source,
                          ga::coordinates::FrameTransformSnapshot placement, bool cut);
     void settlePoseReport();

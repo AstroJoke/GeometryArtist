@@ -32,6 +32,16 @@ GASpatialMotionPreparation::GASpatialMotionPreparation(std::shared_ptr<const IGA
         throw std::invalid_argument("Unknown motion operation");
     if (request_.operation == GASpatialMotionOperation::Placement && (t.x != 0 || t.y != 0 || t.z != 0))
         throw std::invalid_argument("Placement cannot silently ignore displacement");
+    if (request_.translationEndpoints)
+    {
+        if (!backend_->supportsTranslationEndpoints())
+            throw std::invalid_argument("Motion backend cannot preserve translation endpoints");
+        if (request_.operation != GASpatialMotionOperation::ConvexTranslation || t.x != 0 || t.y != 0 || t.z != 0)
+            throw std::invalid_argument("Endpoint sweep requires ConvexTranslation and zero displacement");
+        for (const auto& endpoint : {request_.translationEndpoints->from, request_.translationEndpoints->to})
+            if (!std::isfinite(endpoint.x) || !std::isfinite(endpoint.y) || !std::isfinite(endpoint.z))
+                throw std::invalid_argument("Non-finite translation endpoint");
+    }
     bounds_ = backend_->enclose(request_);
     if (bounds_ && !bounds_->valid())
         throw std::invalid_argument("Invalid motion enclosure");

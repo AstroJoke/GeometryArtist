@@ -2,25 +2,70 @@
 #include "GACgalGeometryTestMeshes.h"
 #include "GADataStore.h"
 
+#include <array>
 #include <barrier>
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 using namespace ga::cgal_test;
 
 namespace
 {
-double volume(GACgalGeometryAdapter& resource, GAGeometryHandle handle)
+std::shared_ptr<const GAMeshDataObject> exportMesh(GACgalGeometryAdapter& resource, GAGeometryHandle handle)
 {
     GADataStore store;
     const auto data = resource.exportGeometry(handle, "copy", store);
     auto mesh = std::dynamic_pointer_cast<const GAMeshDataObject>(store.access(data));
     require(mesh != nullptr, "Copy export failed");
-    return signedVolume(*mesh);
+    return mesh;
+}
+double volume(GACgalGeometryAdapter& resource, GAGeometryHandle handle)
+{
+    return signedVolume(*exportMesh(resource, handle));
 }
 
+void sameSet(GACgalGeometryAdapter& resource, GAGeometryHandle a, GAGeometryHandle b)
+{
+    for (const auto pair : {std::pair{a, b}, std::pair{b, a}})
+    {
+        const auto difference = resource.apply(GABooleanOperation::Difference, pair.first, pair.second);
+        require(difference.status == GAGeometryStatus::Success && exportMesh(resource, difference.output)->empty(),
+                "Native copy changed exact set");
+        resource.releaseGeometry(difference.output);
+    }
+}
+void copyPolicies()
+{
+    GACgalGeometryAdapter source, destination;
+    const auto outer = source.importGeometry(*cube(0, 4));
+    const auto inner = source.importGeometry(*cube(1, 3));
+    const auto island = source.importGeometry(*cube(1.5, 2.5));
+    const auto hollow = source.apply(GABooleanOperation::Difference, outer, inner);
+    const auto nested = source.apply(GABooleanOperation::Union, hollow.output, island);
+    require(nested.status == GAGeometryStatus::Success, "Nested copy fixture failed");
+    GATransform scale;
+    scale.values[0] = 1.0 / 3.0;
+    scale.values[5] = .7;
+    require(source.transform(nested.output, scale) == GAGeometryStatus::Success, "Rational fixture transform");
+    for (auto handle : {nested.output, outer})
+    {
+        const auto fast = destination.copyGeometryFrom(source, handle, GACgalCopyPolicy::TrustedNative);
+        const auto reference = destination.copyGeometryFrom(source, handle, GACgalCopyPolicy::RebuildExactBoundary);
+        require(fast.status == GAGeometryStatus::Success && reference.status == GAGeometryStatus::Success,
+                "Copy policy failed");
+        sameSet(destination, fast.output, reference.output);
+        const auto back = source.copyGeometryFrom(destination, fast.output);
+        require(back.status == GAGeometryStatus::Success, "Native round trip");
+        sameSet(source, handle, back.output);
+    }
+    const auto before = destination.resourceCount();
+    const auto invalid = destination.copyGeometryFrom(source, outer, static_cast<GACgalCopyPolicy>(255));
+    require(invalid.status == GAGeometryStatus::InvalidArgument && destination.resourceCount() == before,
+            "Invalid policy published a resource");
+}
 void oppositeCopies()
 {
     GACgalGeometryAdapter a, b;
@@ -55,6 +100,52 @@ void oppositeCopies()
     second.get();
     require(a.resourceCount() == 1 && b.resourceCount() == 1, "Opposite copies leaked handles");
 }
+void concurrentLazyResults()
+{
+    GACgalGeometryAdapter source;
+    const auto block = source.importGeometry(*cube(0, 2));
+    const auto tool = source.importGeometry(*cylinder());
+    GATransform offset;
+    offset.values[3] = .271;
+    offset.values[7] = .413;
+    require(source.transform(tool, offset) == GAGeometryStatus::Success, "Lazy fixture tool placement");
+    const auto cut = source.apply(GABooleanOperation::Difference, block, tool);
+    require(cut.status == GAGeometryStatus::Success, "Lazy result fixture failed");
+    constexpr unsigned Workers = 4, Iterations = 8;
+    std::barrier start(Workers);
+    std::array<std::future<void>, Workers> jobs;
+    for (unsigned w = 0; w < Workers; ++w)
+        jobs[w] = std::async(
+            std::launch::async,
+            [&, w]
+            {
+                GACgalGeometryAdapter worker;
+                start.arrive_and_wait();
+                const auto original = worker.copyGeometryFrom(source, cut.output);
+                require(original.status == GAGeometryStatus::Success, "Concurrent source copy");
+                for (unsigned i = 0; i < Iterations; ++i)
+                {
+                    const auto copy = worker.copyGeometryFrom(source, cut.output);
+                    require(copy.status == GAGeometryStatus::Success, "Concurrent lazy copy");
+                    sameSet(worker, copy.output, original.output);
+                    GATransform translation;
+                    translation.values[3] = double(w + i + 4);
+                    require(worker.transform(copy.output, translation) == GAGeometryStatus::Success,
+                            "Concurrent private mutation");
+                    const auto overlap = worker.apply(GABooleanOperation::Intersection, copy.output, original.output);
+                    require(overlap.status == GAGeometryStatus::Success && exportMesh(worker, overlap.output)->empty(),
+                            "Private mutation affected another resource");
+                    worker.releaseGeometry(overlap.output);
+                    worker.releaseGeometry(copy.output);
+                }
+            });
+    for (auto& job : jobs)
+        job.get();
+    const auto reference = source.copyGeometryFrom(source, cut.output, GACgalCopyPolicy::RebuildExactBoundary);
+    require(reference.status == GAGeometryStatus::Success, "Post-concurrency reference failed");
+    sameSet(source, cut.output, reference.output);
+}
+
 void copiesPreserveExactState()
 {
     GACgalGeometryAdapter source({3}), destination({1});
@@ -128,7 +219,9 @@ int main()
 {
     try
     {
+        copyPolicies();
         oppositeCopies();
+        concurrentLazyResults();
         copiesPreserveExactState();
         independentWorkers();
         std::cout << "Independent exact resource copies passed\n";

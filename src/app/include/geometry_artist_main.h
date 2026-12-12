@@ -5,6 +5,7 @@
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+enum class GALegacyPoseReplayMode;
 struct GAHelicalMeshRequest;
 struct GAMeshInputRepairOptions;
 #include "GABunnyRunSettings.h"
@@ -53,7 +54,7 @@ public Q_SLOTS:
 public:
     [[nodiscard]] bool applySpatialViewCommand(const GAViewCommand& command);
     [[nodiscard]] std::optional<std::array<double, 16>> spatialCameraMatrix() const;
-    [[nodiscard]] bool runDemoReplay(const QString& path);
+    [[nodiscard]] bool runDemoReplay(const QString& path, const QString& legacyPoses = {}, GALegacyPoseReplayMode mode = {});
     [[nodiscard]] bool generateHelicalMesh(const GAHelicalMeshRequest& request);
     [[nodiscard]] QString helicalMeshError() const;
     [[nodiscard]] bool repairSelectedMesh(const GAMeshInputRepairOptions& options);
@@ -65,6 +66,7 @@ public:
     [[nodiscard]] QString spatialMeshExportError() const;
     [[nodiscard]] bool exportDemoReplay(const QString& path);
     [[nodiscard]] bool exportDemoReport(const QString& path);
+    [[nodiscard]] bool exportKeyboardInputReport(const QString& path);
     [[nodiscard]] bool exportPoseReport(const QString& path);
     [[nodiscard]] bool runRandomDemo(GARandomDemoSettings settings = {});
     [[nodiscard]] bool replayRandomDemo(const QString& path);
@@ -75,6 +77,16 @@ public:
     [[nodiscard]] bool canRestoreInitialStock() const;
     [[nodiscard]] bool restoreInitialStock();
     [[nodiscard]] bool mergeSpatialPartitions();
+    enum class KeyboardCutMode
+    {
+        ConvexSweep,
+        EndpointCut
+    };
+    static constexpr double DefaultKeyboardCutStep = 0.1;
+    [[nodiscard]] bool setKeyboardCutEnabled(bool enabled, double step = DefaultKeyboardCutStep,
+                                             KeyboardCutMode mode = KeyboardCutMode::ConvexSweep);
+    [[nodiscard]] bool keyboardCutEnabled() const;
+    [[nodiscard]] std::optional<std::array<double, 3>> spatialJogPosition() const;
     [[nodiscard]] bool setStockPlacement(const GASpatialPlacementSettings& settings);
     [[nodiscard]] bool placeSelectedOperand(const GASpatialPlacementSettings& settings, bool reusePositioned = false);
     [[nodiscard]] bool runSelectedPoseCut(const GAPoseCutSettings& settings);
@@ -92,14 +104,25 @@ protected:
 #endif
 
 private:
-    void treatGUI();
-    void treatMenu();
-    void treatAction();
+    void createWorkspace();
+    void configureMenuBar();
+    void connectActions();
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+    void initializePreviewSessions();
+    void addDisplayActions();
+    void addPlacementActions();
+    void addPoseCutAction();
+    void addMeshActions();
+    void addReportActions();
+    void addRandomReplayExportAction();
+    void addCameraActions();
+    void connectCuttingActions();
+    void publishMeshJobs();
+    bool advanceDemos();
     bool startStockExport(const QString& path, bool unite, const GAMeshInputRepairOptions* repair);
     bool submitSelectedSpatialMesh(bool replace);
-    QString reportPath(const QString& title, const QString& suggestedName);
+    QString reportPath(const QString& title, const QString& suggestedName, bool includeSlowSteps = false);
     void pumpSpatialPreview();
     void updatePoseProgress();
     void refreshSpatialFrame();

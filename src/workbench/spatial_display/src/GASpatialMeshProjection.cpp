@@ -8,6 +8,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 namespace
 {
 constexpr std::size_t CoordinateCount = 3;
@@ -65,6 +66,24 @@ std::shared_ptr<const ga::render::MeshGeometry> gaProjectSpatialMesh(const GASpa
     }
     return result;
 }
+ga::coordinates::FrameTransformSnapshot gaSpatialOperandEndPlacement(GASpatialMotionRequest request)
+{
+    auto placement = std::move(request.localToScene);
+    if (request.operation == GASpatialMotionOperation::ConvexTranslation)
+    {
+        const ga::coordinates::PoseInputPrecision grid{request.translationDenominator, 0};
+        if (const auto& endpoints = request.translationEndpoints)
+        {
+            // Convert each scene position on its own precision grid before subtracting.
+            placement.steps.push_back({{endpoints->from, {}}, true, grid});
+            placement.steps.push_back({{endpoints->to, {}}, false, grid});
+        }
+        else if (request.translation.x != 0 || request.translation.y != 0 || request.translation.z != 0)
+            placement.steps.push_back({{request.translation, {}}, false, grid});
+    }
+    return placement;
+}
+
 ga::render::Matrix4f gaSpatialOperandModel(const ga::coordinates::FrameTransformSnapshot& placement,
                                            ga::coordinates::Vector3 sceneDisplacement)
 {
@@ -143,8 +162,8 @@ GASpatialWorkflowView gaProjectToolpath(const GASpatialPoseSequence& sequence, G
             segment(previous, start.translation);
         if (request.operation == GASpatialMotionOperation::ConvexTranslation)
         {
-            request.localToScene.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
-            segment(start.translation, request.localToScene.approximatePose().translation);
+            const auto end = gaSpatialOperandEndPlacement(std::move(request));
+            segment(start.translation, end.approximatePose().translation);
         }
         // Local axes mark placements and turns even when adjacent centers coincide.
         segment(start.translation, transformPoint(start, {axisLength * 0.5, 0, 0}));

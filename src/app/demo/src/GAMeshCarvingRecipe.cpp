@@ -175,13 +175,30 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
         radiusSquared =
             std::max(radiusSquared, K::FT(actual.x() * actual.x() + actual.y() * actual.y() + actual.z() * actual.z()));
     };
+    constexpr unsigned QuarterTurns = 4;
+    const double radius = p.toolRadius;
+    const std::array<std::array<double, 2>, QuarterTurns> axisPoints{{
+        {radius, 0}, {0, radius}, {-radius, 0}, {0, -radius}
+    }};
     for (unsigned ring = 0; ring < 2; ++ring)
+    {
+        const double z = (ring == 0 ? -.5 : .5) * p.toolHeight;
         for (unsigned i = 0; i < p.toolSegments; ++i)
         {
-            const double angle = 2 * std::numbers::pi * i / p.toolSegments;
-            vertex(p.toolRadius * std::cos(angle), p.toolRadius * std::sin(angle),
-                   (ring == 0 ? -.5 : .5) * p.toolHeight);
+            // Only an integral quarter turn lands on an axis.
+            const auto quarters = QuarterTurns * i;
+            if (quarters % p.toolSegments == 0)
+            {
+                const auto& xy = axisPoints[quarters / p.toolSegments];
+                vertex(xy[0], xy[1], z);
+            }
+            else
+            {
+                const double angle = 2 * std::numbers::pi * i / p.toolSegments;
+                vertex(radius * std::cos(angle), radius * std::sin(angle), z);
+            }
         }
+    }
     const auto n = p.toolSegments, bottom = 2 * n, top = bottom + 1;
     vertex(0, 0, -.5 * p.toolHeight);
     vertex(0, 0, .5 * p.toolHeight);
@@ -269,19 +286,13 @@ GAMeshCarvingRecipe gaMeshCarvingRecipe(const std::filesystem::path& target, GAM
                         {center, PassRotations[axis]}, GASpatialMotionOperation::Placement, {}};
                     if (adjacent)
                     {
-                        const auto start = lastSafe.translation;
-                        const auto a = exact(start, translationDenominator);
-                        Vector3 delta{center.x - start.x, center.y - start.y, center.z - start.z};
-                        if (translationDenominator)
+                        const auto start = exact(lastSafe.translation, translationDenominator);
+                        // Certify the same independently converted scene positions that the motion backend receives.
+                        if (start != exactCenter && clearTranslation(tree, start, exactCenter, radiusSquared,
+                                                                     p.maximumSweepRefinements, cancellation))
                         {
-                            const auto travel = exactCenter - a;
-                            delta = {CGAL::to_double(travel.x()), CGAL::to_double(travel.y()), CGAL::to_double(travel.z())};
-                        }
-                        // The worker converts the start and the submitted displacement separately.
-                        const auto b = a + (exact(delta, translationDenominator) - CGAL::ORIGIN);
-                        if (b != a && clearTranslation(tree, a, b, radiusSquared, p.maximumSweepRefinements, cancellation))
-                        {
-                            operation = {lastSafe, GASpatialMotionOperation::ConvexTranslation, delta};
+                            operation = {lastSafe, GASpatialMotionOperation::ConvexTranslation, {}, true,
+                                         GASpatialTranslationEndpoints{lastSafe.translation, center}};
                             ++result.statistics.translationSweeps;
                         }
                         else

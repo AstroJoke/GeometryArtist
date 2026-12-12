@@ -1,0 +1,7 @@
+include("${CMAKE_CURRENT_SOURCE_DIR}/source.cmake")
+add_library(gaRenderBackendCommon STATIC ${GA_BACKEND_COMMON_HEADERS} ${GA_BACKEND_COMMON_SOURCES})
+add_library(GeometryArtist::RenderBackendCommon ALIAS gaRenderBackendCommon)
+target_compile_features(gaRenderBackendCommon PUBLIC cxx_std_20)
+target_include_directories(gaRenderBackendCommon PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(gaRenderBackendCommon PUBLIC GeometryArtist::RenderContracts)
+set_target_properties(gaRenderBackendCommon PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_EXTENSIONS OFF AUTOMOC OFF AUTOUIC OFF AUTORCC OFF)

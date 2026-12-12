@@ -1,7 +1,8 @@
 #include "geometry_artist_main.h"
 
 #ifdef GA_APP_SPATIAL_PREVIEW
-#include "GAQtRhiMeshWidget.h"
+#include "GAQtRhiRenderWindow.h"
+#include "GAQtSpatialJogInput.h"
 #include <QSplitter>
 #include <QToolBar>
 #include <QToolButton>
@@ -13,6 +14,8 @@
 #include <QPlainTextEdit>
 #include "GARandomDemoRecipe.h"
 #include "GADemoReplay.h"
+#include "GALegacyPoseCsv.h"
+#include "GASphereDemoRecipe.h"
 #include "GAMeshCarvingRecipe.h"
 #include <algorithm>
 #include <cmath>
@@ -26,6 +29,7 @@
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -113,6 +117,290 @@ QByteArray cubeOff(double lo, double hi)
 #endif
 
 #ifdef GA_APP_SPATIAL_PREVIEW
+void checkLegacyStaticCsv(const QString& plugin, const QString& root)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Legacy CSV plugin");
+    const auto base = root + QString::fromUtf8("/旧轨迹模板.gademo");
+    const auto csv = root + QString::fromUtf8("/旧轨迹 输入.csv");
+    fixture(base, QByteArray::fromStdString(gaDemoReplay(gaSphereDemoRecipe({1, 0}))));
+    fixture(csv, "id,tx,ty,tz,qx,qy,qz,qw,cut\n0,20,20,20,0,0,0,1,1\n");
+    check(window.findChild<QAction*>("actionRunLegacyStaticCsv"), "Legacy CSV menu missing");
+    check(window.runDemoReplay(base, csv), "Legacy CSV not accepted for background loading");
+    check(!window.runDemoReplay(base, csv), "Concurrent legacy CSV accepted");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1 &&
+              window.displayedMeshCount() == 1,
+          "Legacy static cut failed or inferred connecting sweep");
+    const auto converted = root + QString::fromUtf8("/转换后.gademo");
+    check(window.exportDemoReplay(converted), "Accepted legacy inputs not exportable");
+    QFile saved(converted);
+    check(saved.open(QIODevice::ReadOnly), "Converted replay missing");
+    const auto text = saved.readAll();
+    const auto recipe = gaReadDemoReplay({text.constData(), static_cast<std::size_t>(text.size())});
+    check(recipe.metadata.scenario == "legacy_static_csv" && recipe.motion.waypoints.size() == 1 &&
+              recipe.motion.waypoints.front().translation.x == 20,
+          "Converted replay omitted actual CSV input");
+    const auto camera = window.spatialCameraMatrix();
+    fixture(csv, "id,tx,ty,tz,qx,qy,qz,qw,cut\n0,0,0,0,0,0,0,1,0\n");
+    check(window.runDemoReplay(base, csv), "Unsupported CSV not checked in worker");
+    finishPreview(window);
+    check(window.statusBar()->currentMessage().contains("cut=1") && window.displayedMeshCount() == 1 &&
+              window.spatialCameraMatrix() == camera,
+          "Rejected CSV changed preview/camera");
+    check(window.findChild<QAction*>("actionRunLegacyPlacementCsv"), "Mixed placement menu missing");
+    check(window.runDemoReplay(base, csv, GALegacyPoseReplayMode::Placements), "Non-cut legacy placement rejected");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1 &&
+              window.displayedMeshCount() == 1,
+          "Non-cut placement cut stock or failed publication");
+    const auto moveReplay = root + "/move.gademo";
+    check(window.exportDemoReplay(moveReplay), "Non-cut replay export failed");
+    QFile moveFile(moveReplay);
+    check(moveFile.open(QIODevice::ReadOnly), "Non-cut replay missing");
+    check(moveFile.readAll().startsWith("GA_CUTTING_DEMO 2\n"), "Non-cut export lost version");
+    check(window.runDemoReplay(moveReplay), "Non-cut standalone replay rejected");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Non-cut roundtrip cut stock");
+    fixture(csv, "id,tx,ty,tz,qx,qy,qz,qw,cut,sweep\n0,4,0,0,0,0,0,1,0,0\n1,0.25,0,0,0,0,0,1,1,1\n");
+    auto* motion = window.findChild<QAction*>("actionRunLegacyMotionCsv");
+    auto* edit = window.findChild<QMenu*>("menuEdit");
+    check(motion && edit && edit->actions().contains(motion), "Motion CSV entry missing from Edit menu");
+    const auto selectInput = [](const QString& path, const QString& filter)
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return false;
+        if (dialog->acceptMode() != QFileDialog::AcceptOpen || !dialog->selectedNameFilter().contains(filter))
+        {
+            dialog->reject();
+            return false;
+        }
+        dialog->selectFile(path);
+        QMetaObject::invokeMethod(dialog, "accept");
+        if (!dialog->isVisible())
+            return true;
+        dialog->reject();
+        return false;
+    };
+    bool csvSelected = false;
+    QTimer::singleShot(0, &window, [&]
+    {
+        if (selectInput(base, "*.gademo"))
+            QTimer::singleShot(0, &window, [&] { csvSelected = selectInput(csv, "*.csv"); });
+    });
+    motion->trigger();
+    check(csvSelected && window.spatialPreviewPending(), "Legacy motion dialogs did not start background replay");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 2, "Legacy motion replay failed");
+    const auto sweepReplay = root + "/sweep.gademo";
+    check(window.exportDemoReplay(sweepReplay), "Cannot save accepted CSV sweep");
+    QFile sweepFile(sweepReplay);
+    check(sweepFile.open(QIODevice::ReadOnly), "Missing standalone motion replay");
+    const auto swept = gaReadDemoReplay(sweepFile.readAll().toStdString());
+    check(swept.metadata.scenario == "legacy_motion_csv" && swept.motion.operations.size() == 2 &&
+              !swept.motion.operations[0].cut && swept.motion.operations[1].translationEndpoints &&
+              swept.motion.operations[1].translationEndpoints->from.x == 4 &&
+              swept.motion.operations[1].translationEndpoints->to.x == .25, "Menu replay lost CSV sweep endpoints");
+    check(QFile::remove(csv), "Cannot remove CSV fixture");
+    check(window.runDemoReplay(sweepReplay), "Standalone sweep still needs CSV");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 2, "Standalone sweep failed");
+    check(window.runDemoReplay(converted), "Converted replay still needs legacy CSV");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.publishedPoseCount() == 1, "Converted replay failed");
+}
+
+void checkJogInput()
+{
+    QObject owner, viewport, native;
+    bool ready = true;
+    std::vector<ga::coordinates::Vector3> accepted;
+    GAQtSpatialJogInput input(
+        &owner, &viewport, &native,
+        [&]
+        {
+            return ready;
+        },
+        [&](auto offset)
+        {
+            accepted.push_back(offset);
+            ready = false;
+            return true;
+        });
+    const auto key = [&](QEvent::Type type, int code, bool repeat = false)
+    {
+        QKeyEvent event(type, code, Qt::NoModifier, {}, repeat);
+        QApplication::sendEvent(&native, &event);
+    };
+    const auto cycle = [&]
+    {
+        QEventLoop loop;
+        QTimer::singleShot(GAQtSpatialJogInput::DefaultIntervalMs * 3, &loop, &QEventLoop::quit);
+        loop.exec();
+    };
+    check(input.enable(.25), "Input enable");
+    key(QEvent::KeyPress, Qt::Key_D);
+    check(accepted.size() == 1 && accepted[0].x == .25, "Initial key step");
+    for (int i = 0; i < 20; ++i)
+    {
+        key(QEvent::KeyRelease, Qt::Key_D, true);
+        key(QEvent::KeyPress, Qt::Key_D, true);
+    }
+    cycle();
+    check(accepted.size() == 1, "Busy OS repeats queued commands");
+    ready = true;
+    cycle();
+    check(accepted.size() == 2, "Held key did not resume after settlement");
+    key(QEvent::KeyRelease, Qt::Key_D);
+    ready = true;
+    cycle();
+    check(accepted.size() == 2, "Released key continued moving");
+    key(QEvent::KeyPress, Qt::Key_W);
+    QFocusEvent focus(QEvent::FocusOut);
+    QApplication::sendEvent(&native, &focus);
+    ready = true;
+    cycle();
+    check(accepted.size() == 3 && accepted.back().y == .25, "Focus loss retained motion keys");
+    input.disable();
+    key(QEvent::KeyPress, Qt::Key_Q);
+    cycle();
+    check(accepted.size() == 3, "Disabled input accepted motion");
+    check(!input.enable(0), "Zero step enabled");
+    const auto stats = input.statistics();
+    check(stats.presses == 22 && stats.releases == 21 && stats.ignoredAutoRepeats == 40 && stats.acceptedSteps == 3 &&
+              stats.rejectedSteps == 0 && stats.busyAdvances > 0 && stats.focusResets == 1,
+          "Input counters conflate repeats, busy attempts or submissions");
+    const auto report = QJsonDocument::fromJson(input.reportJson()).object();
+    check(report.value("event_queue_ms").isNull() && report.value("input_to_photon_ms").isNull() &&
+              !report.value("enabled").toBool() && report.value("has_recording").toBool(),
+          "Input report fabricates latency or loses recording on disable");
+    check(input.enable(.25) && input.statistics().acceptedSteps == 0, "New binding did not reset diagnostics");
+    key(QEvent::KeyPress, Qt::Key_D);
+    QKeyEvent modified(QEvent::KeyPress, Qt::Key_W, Qt::ControlModifier);
+    QApplication::sendEvent(&native, &modified);
+    ready = true;
+    cycle();
+    check(accepted.size() == 4 && input.statistics().modifierResets == 1, "Modified shortcut reset");
+    input.disable();
+    GAQtSpatialJogInput rejectedInput(
+        &owner, &viewport, &native,
+        []
+        {
+            return true;
+        },
+        [](auto)
+        {
+            return false;
+        });
+    check(rejectedInput.enable(.25), "Rejected input fixture");
+    key(QEvent::KeyPress, Qt::Key_D);
+    check(!rejectedInput.enabled() && rejectedInput.statistics().rejectedSteps == 1 &&
+              rejectedInput.statistics().acceptedSteps == 0,
+          "Rejected submission counted as accepted");
+}
+void checkKeyboardCut(const QString& plugin, const QString& root, bool nativeWindow = false)
+{
+    geomart::GeometryArtistMain window;
+    check(window.initializeFileImport(plugin), "Keyboard plugin");
+    const auto inputReport = root + "/keyboard-input.json";
+    check(!window.exportKeyboardInputReport(inputReport) && !QFile::exists(inputReport), "Export before first binding");
+    const auto stock = root + "/keyboard-stock.off", cutter = root + "/keyboard-cutter.off";
+    fixture(stock, cubeOff(0, 2));
+    fixture(cutter, cubeOff(0, 1));
+    check(window.importFile(stock).status == GAFileStatus::Success && window.previewSelectedMesh(), "Keyboard stock");
+    finishPreview(window);
+    check(window.subdividePreview(1), "Keyboard partition");
+    finishPreview(window);
+    check(window.importFile(cutter).status == GAFileStatus::Success, "Keyboard cutter");
+    if (nativeWindow)
+        window.show();
+    auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
+    check(viewport, "Missing preview viewport");
+    viewport->setFocus();
+    QCoreApplication::processEvents();
+    QObject* target = viewport;
+    if (nativeWindow)
+        for (auto* native : QGuiApplication::allWindows())
+            if (native->objectName() == "spatialPreviewRenderWindow" && window.windowHandle()->isAncestorOf(native))
+                target = native;
+    check(!nativeWindow || target != viewport, "Native preview window missing");
+    const auto key = [&](QEvent::Type type, bool repeat = false)
+    {
+        QKeyEvent event(type, Qt::Key_D, Qt::NoModifier, {}, repeat);
+        QApplication::sendEvent(target, &event);
+    };
+    auto* action = window.findChild<QAction*>("actionKeyboardCut");
+    check(action, "Missing keyboard cutting action");
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = window.findChild<QDialog*>("keyboardCutDialog");
+        if (!dialog)
+            return;
+        if (auto* step = dialog->findChild<QDoubleSpinBox*>("keyboardCutStep"))
+            step->setValue(.5);
+        dialog->accept();
+    });
+    action->trigger();
+    check(window.keyboardCutEnabled() && action->isChecked(), "Keyboard entry");
+    const auto camera = window.spatialCameraMatrix();
+    key(QEvent::KeyPress);
+    key(QEvent::KeyPress, true);
+    key(QEvent::KeyRelease);
+    check(window.spatialPreviewPending() && window.spatialJogPosition().value()[0] == 0, "Key did not submit privately");
+    finishPreview(window);
+    check(window.spatialPreviewError().isEmpty() && window.spatialJogPosition().value()[0] == .5 &&
+              window.displayedMeshCount() == 7,
+          "First keyboard sweep failed");
+    key(QEvent::KeyPress);
+    key(QEvent::KeyRelease);
+    finishPreview(window);
+    check(window.spatialJogPosition().value()[0] == 1 && window.displayedMeshCount() == 6 &&
+              window.spatialCameraMatrix() == camera,
+          "Second keyboard sweep failed or moved camera");
+    auto* reportAction = window.findChild<QAction*>("actionExportKeyboardInputReport");
+    auto* fileMenu = window.findChild<QMenu*>("menuFile");
+    check(reportAction && fileMenu && fileMenu->actions().contains(reportAction), "Missing keyboard report action");
+    QTimer::singleShot(0, &window, [&]
+    {
+        auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget());
+        if (!dialog)
+            return;
+        dialog->selectFile(root + "/keyboard-input");
+        QMetaObject::invokeMethod(dialog, "accept");
+        if (dialog->isVisible())
+            dialog->reject();
+    });
+    reportAction->trigger();
+    QFile inputFile(inputReport);
+    check(inputFile.open(QIODevice::ReadOnly), "Keyboard report missing");
+    const auto inputJson = QJsonDocument::fromJson(inputFile.readAll()).object();
+    check(inputJson.value("schema_version").toInt() == 1 && inputJson.value("kind") == "keyboard_input_counters" &&
+              inputJson.value("counters").toObject().value("accepted_steps").toInteger() == 2 &&
+              inputJson.value("counters").toObject().value("ignored_auto_repeat_events").toInteger() == 1 &&
+              inputJson.value("event_queue_ms").isNull(),
+          "Keyboard window report disagrees with submitted input");
+    check(!window.exportKeyboardInputReport(root + "/input-report.md"), "Wrong input report extension accepted");
+    key(QEvent::KeyPress);
+    const auto pendingPath = root + "/pending.json";
+    check(window.spatialPreviewPending() && window.exportKeyboardInputReport(pendingPath), "Export during a pending cut");
+    QFile pendingFile(pendingPath);
+    check(pendingFile.open(QIODevice::ReadOnly) &&
+              QJsonDocument::fromJson(pendingFile.readAll()).object().value("counters").toObject()
+                      .value("accepted_steps").toInteger() == 3,
+          "Pending submission missing from input statistics");
+    window.findChild<QAction*>("actionReset")->trigger();
+    key(QEvent::KeyRelease);
+    finishPreview(window);
+    check(!window.keyboardCutEnabled() && window.spatialJogPosition().value()[0] == 1,
+          "Stop did not cancel unpublished jog");
+    check(window.setKeyboardCutEnabled(true, .5), "Keyboard rebind");
+    check(window.subdividePreview(1), "External operation while armed");
+    finishPreview(window);
+    QCoreApplication::processEvents(); // A no-op subdivision may settle before its queued wakeup.
+    check(!window.keyboardCutEnabled() && !window.spatialJogPosition(), "External operation left stale binding armed");
+}
+
 QByteArray readDemoFile(const QString& path)
 {
     QFile file(path);
@@ -1080,17 +1368,35 @@ void checkRandomMenu(const QString& directory)
     check(window.publishedPoseCount() == 2 && window.spatialPreviewError().isEmpty(), "Replay menu failed");
 }
 
-void checkVisibleSolid(ga::render::RhiMeshWidget& viewport)
+GAQtRhiRenderWindow& previewRenderer(QWidget& container)
 {
+    for (auto* native : QGuiApplication::allWindows())
+        if (native->objectName() == "spatialPreviewRenderWindow" && container.window()->windowHandle() &&
+            container.window()->windowHandle()->isAncestorOf(native))
+            if (auto* renderer = dynamic_cast<GAQtRhiRenderWindow*>(native))
+                return *renderer;
+    throw std::runtime_error("Native preview window missing");
+}
+
+QImage nextPreviewImage(QWidget& container)
+{
+    auto& renderer = previewRenderer(container);
+    const auto before = renderer.submittedFrames();
+    renderer.requestUpdate();
     QElapsedTimer timer;
     timer.start();
-    while (!viewport.uploadedMeshCount() && viewport.renderingError().isEmpty() && timer.elapsed() < 10000)
+    while (renderer.submittedFrames() == before && renderer.renderingError().isEmpty() && timer.elapsed() < 10000)
     {
         QApplication::processEvents();
         QThread::msleep(1);
     }
-    check(viewport.renderingError().isEmpty() && viewport.uploadedMeshCount() == 1, "Solid did not reach the GPU");
-    const QImage pixels = viewport.grabFramebuffer();
+    check(renderer.submittedFrames() > before && renderer.renderingError().isEmpty(), "Native frame not submitted");
+    return renderer.lastImage();
+}
+
+void checkVisibleSolid(QWidget& container)
+{
+    const auto pixels = nextPreviewImage(container);
     check(!pixels.isNull() && pixels.pixelColor(pixels.width() / 2, pixels.height() / 2) != pixels.pixelColor(0, 0),
           "Solid missing from the viewport framebuffer");
 }
@@ -1100,7 +1406,7 @@ void checkWorkflowSteps(const QString& directory, bool native)
     geomart::GeometryArtistMain window;
     if (native)
         window.show();
-    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
     auto* empty = window.findChild<QLabel*>("workflowEmptyState");
     check(viewport && empty, "Missing workflow viewport");
     const auto select = [&](const char* name)
@@ -1133,7 +1439,7 @@ void checkWorkflowSteps(const QString& directory, bool native)
     QImage path;
     if (native)
     {
-        path = viewport->grabFramebuffer();
+        path = nextPreviewImage(*viewport);
         check(!path.isNull(), "Missing toolpath framebuffer");
         const auto background = path.pixel(0, 0);
         bool foundLine = false;
@@ -1145,7 +1451,7 @@ void checkWorkflowSteps(const QString& directory, bool native)
     select("workflowCutter");
     check(window.displayedMeshCount() == 1 && !window.spatialOperandModel(), "Cutter step showed the result overlay");
     if (native)
-        check(viewport->grabFramebuffer() != path, "Cutter and toolpath have identical pixels");
+        check(nextPreviewImage(*viewport) != path, "Cutter and toolpath have identical pixels");
     select("workflowMachinedStock");
     check(window.displayedMeshCount() && window.spatialOperandModel() && !window.spatialPreviewPending() &&
               window.publishedPoseCount() == published, "Step selection changed cutting state");
@@ -1283,7 +1589,7 @@ void checkBunnyEntry(const QString& directory, bool nativeWindow)
               << ", fine fixed Z " << fine << '\n';
     if (nativeWindow)
     {
-        auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+        auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
         check(viewport != nullptr, "Missing Bunny viewport");
         checkVisibleSolid(*viewport);
     }
@@ -1373,7 +1679,7 @@ void checkSphereEntry(const QString& directory, bool nativeWindow)
           "Non-default menu selection did not complete 64 cuts on one stock block");
     if (nativeWindow)
     {
-        auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+        auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
         check(viewport != nullptr, "Missing Sphere viewport");
         checkVisibleSolid(*viewport);
     }
@@ -1440,13 +1746,13 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(second.status == GAFileStatus::Success && second.artifact != first.artifact && list->count() == 2,
           "Repeated import did not retain both artifacts");
 #ifdef GA_APP_SPATIAL_PREVIEW
-    auto* viewport = dynamic_cast<ga::render::RhiMeshWidget*>(window.findChild<QWidget*>("spatialPreviewViewport"));
+    auto* viewport = window.findChild<QWidget*>("spatialPreviewViewport");
     check(viewport, "RHI viewport missing");
     auto* workspace = window.findChild<QSplitter*>("spatialWorkspace");
     auto* toolbar = window.findChild<QToolBar*>("geometryToolBar");
     auto* open = window.findChild<QAction*>("actionopen_file");
     check(workspace && workspace->orientation() == Qt::Horizontal && workspace->count() == 2 &&
-              workspace->widget(0)->isAncestorOf(list) && workspace->widget(1) == viewport,
+              workspace->widget(0)->isAncestorOf(list) && workspace->widget(1)->isAncestorOf(viewport),
           "Expected geometry inputs beside the live viewport");
     check(toolbar && toolbar->actions().contains(open), "Toolbar lost the mesh import action");
     const auto stock = root + "/stock.off", cutter = root + "/cutter.off";
@@ -1464,8 +1770,7 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(window.spatialPreviewError().isEmpty() && window.displayedMeshCount() == 1, "Solid preview failed");
     if (nativeWindow)
         checkVisibleSolid(*viewport);
-    const auto uploads = viewport->uploadStatistics().geometryUpdates;
-    const auto beforeCamera = nativeWindow ? viewport->grabFramebuffer() : QImage{};
+    const auto beforeCamera = nativeWindow ? nextPreviewImage(*viewport) : QImage{};
     const auto fitted = window.spatialCameraMatrix();
     check(fitted.has_value(), "Camera missing after load");
     const auto drag = [&](Qt::MouseButton button, Qt::KeyboardModifiers modifiers)
@@ -1499,8 +1804,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(!window.spatialPreviewPending(), "Camera queued geometry work");
     if (nativeWindow)
     {
-        check(viewport->grabFramebuffer() != beforeCamera, "Camera input did not change visible pixels");
-        check(viewport->uploadStatistics().geometryUpdates == uploads, "Camera input reuploaded geometry");
+        check(nextPreviewImage(*viewport) != beforeCamera, "Camera input did not change visible pixels");
+        check(previewRenderer(*viewport).batchStatistics().uploadedMeshes == 0, "Camera input reuploaded geometry");
     }
     auto* fitAction = window.findChild<QAction*>("actionFitSpatialPreview");
     check(fitAction && fitAction->shortcutContext() == Qt::WidgetWithChildrenShortcut, "Missing scoped fit shortcut");
@@ -1605,7 +1910,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     {
         if (auto* dialog = qobject_cast<QFileDialog*>(QApplication::activeModalWidget()))
         {
-            saveDialogOpened = dialog->acceptMode() == QFileDialog::AcceptSave;
+            saveDialogOpened = dialog->acceptMode() == QFileDialog::AcceptSave &&
+                               dialog->nameFilters().contains("Slow steps CSV (*.csv)");
             dialog->setDirectory(reports.path());
             auto* filename = dialog->findChild<QLineEdit*>("fileNameEdit");
             if (!filename)
@@ -1628,6 +1934,13 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
               report.value("request_to_settled_ms").isDouble() && report.value("domain_sequence_ms").isDouble() &&
               report.value("step_timings").toObject().value("step_latency").toObject().value("observed").toInt() == 3,
           "Saved report lost pose counts or timings");
+    const auto slow = report.value("slow_steps").toObject();
+    check(slow.value("observed_steps").toInt() == 3 && slow.value("steps").toArray().size() == 3 &&
+              slow.value("omitted_timed_steps").toInt(-1) == 0, "Missing completed step diagnostics");
+    const auto csvPath = reportBase + ".csv";
+    check(window.exportPoseReport(csvPath), "Slow-step CSV export failed");
+    const auto csv = readReport(csvPath);
+    check(csv.startsWith("schema_version,run_status,") && csv.count('\n') == 4, "Expected three exported steps");
     const auto markdown = reportBase + ".md";
     check(window.exportPoseReport(markdown) && readReport(markdown).contains("| completed |"),
           "Markdown export lost the run summary");
@@ -1643,6 +1956,8 @@ void checkImport(const QString& plugin, const QString& root, [[maybe_unused]] bo
     check(window.exportPoseReport(reportPath), "Immediate cancellation report unavailable");
     const auto cancelledBytes = readReport(reportPath);
     const auto cancelled = QJsonDocument::fromJson(cancelledBytes).object();
+    check(cancelled.value("slow_steps").toObject().value("observed_steps").toInt(-1) == 0,
+          "New cancelled run retained previous slow steps");
     check(cancelled.value("status") == "cancelled" && cancelled.value("published").toInt(-1) == 0 &&
               cancelled.value("sequence").isNull() && cancelled.value("counters").isNull() &&
               cancelled.value("domain_sequence_ms").isNull() && cancelled.value("request_to_settled_ms").isDouble(),
@@ -1713,6 +2028,17 @@ int main(int argc, char* argv[])
         QTemporaryDir temporary;
         check(temporary.isValid(), "Temporary directory");
 #ifdef GA_APP_SPATIAL_PREVIEW
+        if (argc >= 3 && application.arguments().contains("--legacy-static-csv"))
+        {
+            checkLegacyStaticCsv(QString::fromUtf8(argv[1]), temporary.path());
+            return 0;
+        }
+        if (argc >= 3 && application.arguments().contains("--keyboard-jog"))
+        {
+            checkJogInput();
+            checkKeyboardCut(QString::fromUtf8(argv[1]), temporary.path(), application.arguments().contains("--native-preview"));
+            return 0;
+        }
         if (application.arguments().contains("--workflow-steps"))
         {
             checkWorkflowSteps(temporary.path(), application.arguments().contains("--native-preview"));

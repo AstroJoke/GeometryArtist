@@ -1,4 +1,5 @@
 #include "GADemoReplay.h"
+#include "GALegacyPoseCsv.h"
 #include "GAMeshDataObject.h"
 #include "GARandomDemoRecipe.h"
 #include "GASphereDemoRecipe.h"
@@ -62,6 +63,137 @@ struct Comma : std::numpunct<char>
     char do_decimal_point() const override { return ','; }
 };
 
+GALegacyPoseCsv adjacentPoses()
+{
+    return gaReadLegacyPoseCsv("id,tx,ty,tz,qx,qy,qz,qw,cut,sweep\n"
+                               "0,-3,7,1,0,0,0,1,0,0\n"
+                               "1,18014398509481984,2,3,0,0,0,1,1,0\n"
+                               "2,0.25,2,3,0,0,0,-1,1,1\n"
+                               "3,10,2,3,0,0,0,1,1,0\n");
+}
+
+void adjacentSweeps()
+{
+    const auto base = gaSphereDemoRecipe({1, 0});
+    const auto rows = adjacentPoses();
+    const auto recipe = gaApplyLegacyMotionPoses(base, rows);
+    const auto& ops = recipe.motion.operations;
+    check(ops.size() == rows.rows.size() && !ops.front().cut && !ops[1].translationEndpoints &&
+              !ops.back().translationEndpoints && ops.back().operation == GASpatialMotionOperation::Placement,
+          "Adjacent placements were joined without a sweep flag");
+    const auto& sweep = ops[2];
+    check(sweep.cut && sweep.operation == GASpatialMotionOperation::ConvexTranslation && sweep.translationEndpoints &&
+              sweep.translationEndpoints->from.x == rows.rows[1].pose.translation.x &&
+              sweep.translationEndpoints->to.x == .25 && sweep.pose.translation.x == sweep.translationEndpoints->from.x &&
+              sweep.pose.rotation.w == -1 && sweep.translation.x == 0,
+          "Sweep lost the preceding position, current orientation or endpoint");
+    const auto decoded = gaReadDemoReplay(gaDemoReplay(recipe));
+    check(decoded.motion.operations[2].translationEndpoints && !decoded.motion.operations.front().cut &&
+              !decoded.motion.operations.back().translationEndpoints, "Mixed sweep flags changed during replay");
+    auto bad = rows;
+    bad.rows[2].cut = false;
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+    bad = rows;
+    bad.rows.front().sweep = bad.rows.front().cut = true;
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+    bad = rows;
+    bad.rows[2].pose.rotation = {1, 0, 0, 0};
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+    bad = rows;
+    bad.version = 1;
+    rejected([&] { (void)gaApplyLegacyMotionPoses(base, bad); });
+}
+
+void legacyCsv()
+{
+    const std::string header = "id,tx,ty,tz,qx,qy,qz,qw,cut";
+    const auto text = header + "\n0,0.125,0,0,0,0,0,2,1\n1,1,2,3,0,0,0,1,1\n";
+    const auto rows = gaReadLegacyPoseCsv(text);
+    check(rows.version == 1 && rows.rows.size() == 2 && rows.rows[0].pose.rotation.w == 2 &&
+              rows.rows[0].pose.translation.x == .125,
+          "CSV parsing changed stored coefficients");
+    auto base = gaSphereDemoRecipe({1, 0});
+    base.stockPrecision = GAGeometryInputPrecision{100};
+    base.motion.sourcePrecision = GAGeometryInputPrecision{1000};
+    base.motion.posePrecision = {1000, 1000000};
+    const auto adapted = gaApplyLegacyStaticPoses(base, rows);
+    check(adapted.stockPrecision == base.stockPrecision && adapted.motion.sourcePrecision == base.motion.sourcePrecision &&
+              adapted.motion.posePrecision == base.motion.posePrecision && adapted.stock == base.stock && adapted.operand == base.operand && adapted.partitionDepth == 0 &&
+              adapted.motion.waypoints.size() == 2 && adapted.motion.operations.empty() &&
+              adapted.motion.parentToScene.steps.empty() &&
+              adapted.motion.policy.mode == GASpatialPoseSequenceMode::IndependentPlacements &&
+              adapted.metadata.scenario == "legacy_static_csv" && !adapted.metadata.parameters.contains("level"),
+          "Legacy conversion changed sources or retained stale trajectory metadata");
+    const auto roundTrip = gaReadDemoReplay(gaDemoReplay(adapted));
+    check(roundTrip.motion.waypoints[0].rotation.w == 2 && roundTrip.motion.waypoints.size() == 2,
+          "Converted replay lost CSV inputs");
+    const auto v2 = gaReadLegacyPoseCsv(header + ",sweep\r\n0,0,0,0,0,0,0,1,0,0\r\n1,1,0,0,0,0,0,1,1,1\r\n");
+    check(v2.version == 2 && !v2.rows[0].cut && v2.rows[1].sweep, "Mixed CSV flags not preserved by parser");
+    rejected(
+        [&]
+        {
+            (void)gaApplyLegacyStaticPoses(base, v2);
+        });
+    auto placements = v2;
+    placements.rows.back().sweep = false;
+    auto mixed = gaApplyLegacyPlacementPoses(base, placements);
+    const auto checkFlags = [&](const GACuttingDemoRecipe& recipe)
+    {
+        check(recipe.motion.operations.size() == 2 && !recipe.motion.operations[0].cut &&
+                  recipe.motion.operations[1].cut && recipe.motion.operations[1].pose.translation.x == 1,
+              "Mixed placement order or cut flags changed");
+    };
+    checkFlags(mixed);
+    check(mixed.metadata.scenario == "legacy_placement_csv" && mixed.stockPrecision == base.stockPrecision &&
+              mixed.motion.sourcePrecision == base.motion.sourcePrecision && mixed.motion.posePrecision == base.motion.posePrecision,
+          "Placement conversion lost template precision or provenance");
+    checkFlags(gaReadDemoReplay(gaDemoReplay(mixed)));
+    mixed.stockPrecision.reset();
+    mixed.motion.sourcePrecision.reset();
+    mixed.motion.posePrecision = {};
+    const auto encoded = gaDemoReplay(mixed);
+    check(encoded.starts_with("GA_CUTTING_DEMO 2\n"), "Mixed placement export lost cut flags");
+    checkFlags(gaReadDemoReplay(encoded));
+    mixed.motion.operations.front().operation = GASpatialMotionOperation::ConvexTranslation;
+    rejected([&] { (void)gaDemoReplay(mixed); });
+    rejected([&] { (void)gaApplyLegacyPlacementPoses(base, v2); });
+    auto cutAndSweep = v2;
+    cutAndSweep.rows.front().cut = true;
+    rejected([&] { (void)gaApplyLegacyStaticPoses(base, cutAndSweep); });
+    check(gaReadLegacyPoseCsv(std::string("\xef\xbb\xbf") + text).rows.size() == 2, "UTF-8 BOM unsupported");
+    for (const auto& bad :
+         {std::string{}, header, header + "\n\n", header + "\n1,0,0,0,0,0,0,1,1", header + "\n0,nan,0,0,0,0,0,1,1",
+          header + "\n0,0,0,0,0,0,0,0,1", header + "\n0,0,0,0,0,0,0,1,2", header + "\n0,0,0,0,0,0,0,1,1,0",
+          header + ",sweep\n0,0,0,0,0,0,0,1,1,1", header + ",sweep\n0,0,0,0,0,0,0,1,1,0\n1,1,0,0,1,0,0,0,1,1"})
+        rejected(
+            [&]
+            {
+                (void)gaReadLegacyPoseCsv(bad);
+            });
+    rejected(
+        [&]
+        {
+            (void)gaReadLegacyPoseCsv(std::string(GAMaximumDemoReplayBytes + 1, 'x'));
+        });
+    std::stop_source stop;
+    stop.request_stop();
+    bool cancelled = false;
+    try
+    {
+        (void)gaReadLegacyPoseCsv(text, stop.get_token());
+    }
+    catch (const std::runtime_error&)
+    {
+        cancelled = true;
+    }
+    check(cancelled, "Cancelled CSV parse continued");
+    const auto old = std::locale();
+    std::locale::global(std::locale(old, new Comma));
+    const auto localized = gaReadLegacyPoseCsv(text);
+    std::locale::global(old);
+    check(localized.rows[0].pose.translation.x == .125, "CSV depends on process locale");
+}
+
 void format()
 {
     const auto sphere = gaSphereDemoRecipe();
@@ -121,6 +253,50 @@ void format()
     invalid = sphere;
     invalid.motion.policy.sampling.maximumTranslationStep *= 2;
     rejected([&] { (void)gaDemoReplay(invalid); });
+}
+
+void endpointFormat()
+{
+    auto recipe = mixedRecipe();
+    auto& sweep = recipe.motion.operations.back();
+    sweep.translation = {};
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{0x1p54, -3.5, .125}, {.25, .12345678901234567, -7}};
+    for (unsigned version : {3u, 4u, 5u})
+    {
+        if (version >= 4)
+        {
+            recipe.stockPrecision = GAGeometryInputPrecision{0};
+            recipe.motion.sourcePrecision = GAGeometryInputPrecision{8};
+            recipe.motion.posePrecision = {0, 16};
+        }
+        if (version == 5)
+            recipe.stockPrecision.reset();
+        const auto text = gaDemoReplay(recipe);
+        const auto copy = gaReadDemoReplay(text);
+        const auto& endpoints = copy.motion.operations.back().translationEndpoints;
+        check(text.starts_with("GA_CUTTING_DEMO " + std::to_string(version) + "\n") &&
+                  endpoints && endpoints->from.x == 0x1p54 && endpoints->from.y == -3.5 && endpoints->from.z == .125 &&
+                  endpoints->to.x == .25 && endpoints->to.y == .12345678901234567 && endpoints->to.z == -7 &&
+                  !copy.motion.operations.front().translationEndpoints && copy.stockPrecision == recipe.stockPrecision &&
+                  copy.motion.sourcePrecision == recipe.motion.sourcePrecision && copy.motion.posePrecision == recipe.motion.posePrecision &&
+                  gaDemoReplay(copy) == text, "Endpoint replay changed coordinates, precision or schema");
+    }
+    const auto text = gaDemoReplay(recipe);
+    const auto sweepRow = text.rfind("\nT ");
+    check(sweepRow != std::string::npos, "Missing encoded sweep");
+    const auto beforeSweep = text.substr(0, sweepRow + 1);
+    for (const auto* row : {"T 0 0 0 0 0 0 1 0 0 0 1 2",
+                            "T 0 0 0 0 0 0 1 0 0 0 1 1 1 2 3 4 5",
+                            "T 0 0 0 0 0 0 1 0 0 0 1 1 1 2 3 4 5 nan",
+                            "T 0 0 0 0 0 0 1 1 0 0 1 1 0 0 0 1 0 0",
+                            "T 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 1 0 0",
+                            "P 0 0 0 0 0 0 1 0 0 0 1 1 0 0 0 1 0 0"})
+        rejected([&] { (void)gaReadDemoReplay(beforeSweep + row + "\nEND\n"); });
+    sweep.translation.x = 1;
+    rejected([&] { (void)gaDemoReplay(recipe); });
+    sweep.translation.x = 0;
+    sweep.translationEndpoints->from.z = std::numeric_limits<double>::infinity();
+    rejected([&] { (void)gaDemoReplay(recipe); });
 }
 
 void precisionFormat()
@@ -188,6 +364,40 @@ std::vector<std::array<float, 3>> cut(const GACuttingDemoRecipe& recipe, bool ba
     check(!points.empty(), "Empty cut result");
     return points;
 }
+void adjacentSweepRequest()
+{
+    auto base = gaSphereDemoRecipe({1, 0});
+    base.motion.posePrecision = {0, 16};
+    const auto recipe = gaReadDemoReplay(gaDemoReplay(gaApplyLegacyMotionPoses(base, adjacentPoses())));
+    GACgalSpatialGeometryAdapter geometry;
+    const auto cube = geometry.importGeometry(*recipe.stock);
+    check(cube.geometry && cube.geometry->bounds(), "Adjacent sweep fixture has no bounds");
+    const auto& motion = recipe.motion;
+    GASpatialPoseSequence sequence(cube.geometry, motion.sourceFrame, motion.parentToScene, motion.operations,
+                                   motion.policy.maximumSamples, motion.posePrecision);
+    const auto request = sequence.request(2);
+    check(request.translationEndpoints && request.translationEndpoints->from.x == 0x1p54 &&
+              request.translationEndpoints->to.x == .25 && request.localToScene.steps.front().precision == motion.posePrecision,
+          "Sequence lost the input endpoints or placement precision");
+    GACgalSpatialMotionAdapter backend;
+    const auto swept = backend.prepare(request);
+    const double expectedMinX = cube.geometry->bounds()->min[0] + .25;
+    check(swept.geometry && swept.geometry->bounds() && swept.geometry->bounds()->min[0] == expectedMinX,
+          "Sweep missed the fractional endpoint");
+}
+void replayEndpointCut()
+{
+    auto recipe = gaSphereDemoRecipe({1, 0});
+    recipe.operand = recipe.stock;
+    recipe.motion.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    recipe.motion.waypoints.clear();
+    GASpatialPoseOperation sweep{{{0x1p54, 0, 0}, {}}, GASpatialMotionOperation::ConvexTranslation};
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{0x1p54, 0, 0}, {.25, 0, 0}};
+    recipe.motion.operations = {sweep};
+    const auto points = cut(gaReadDemoReplay(gaDemoReplay(recipe)), true);
+    check(points.front()[0] == -1.f && points.back()[0] == -.75f,
+          "Replayed sweep failed to leave the quarter-unit stock strip");
+}
 void precisionCuts()
 {
     auto recipe = gaSphereDemoRecipe({1, 0});
@@ -229,12 +439,17 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv)
         {
             for (const auto& recipe : {gaSphereDemoRecipe({1, 0}), mixedRecipe()})
                 check(cut(recipe) == cut(gaReadDemoReplay(gaDemoReplay(recipe))), "Replay produced different geometry");
+            adjacentSweepRequest();
+            replayEndpointCut();
             precisionCuts();
             return 0;
         }
 #endif
+        legacyCsv();
+        adjacentSweeps();
         format();
         precisionFormat();
+        endpointFormat();
     }
     catch (const std::exception& error)
     {

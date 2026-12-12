@@ -3,6 +3,7 @@
 
 #include "GAMeshDataObject.h"
 
+#include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cmath>
@@ -63,6 +64,12 @@ unsigned replayVersion(const GACuttingDemoRecipe& recipe)
         return PrecisionVersion;
     if (recipe.stockPrecision || recipe.motion.sourcePrecision || recipe.motion.posePrecision != PoseInputPrecision{})
         return InheritedPrecisionVersion;
+    if (std::any_of(recipe.motion.operations.begin(), recipe.motion.operations.end(),
+                    [](const auto& op) { return op.translationEndpoints.has_value(); }))
+        return EndpointFlagVersion;
+    if (std::any_of(recipe.motion.operations.begin(), recipe.motion.operations.end(),
+                    [](const auto& op) { return !op.cut; }))
+        return CutFlagVersion;
     return BaseVersion;
 }
 double number(std::istream& in)
@@ -178,6 +185,7 @@ void validMotion(const GASpatialPreviewMotion& motion)
 }
 void validOperation(const GASpatialPoseOperation& op)
 {
+    require(op.cut || op.operation == GASpatialMotionOperation::Placement, "Non-cut operations must be placements");
     validPose(op.pose);
     validVector(op.translation);
     require(op.operation == GASpatialMotionOperation::Placement ||
@@ -185,6 +193,14 @@ void validOperation(const GASpatialPoseOperation& op)
             "Invalid replay operation");
     if (op.operation == GASpatialMotionOperation::Placement)
         require(op.translation.x == 0 && op.translation.y == 0 && op.translation.z == 0, "Placement has displacement");
+    if (op.translationEndpoints)
+    {
+        require(op.operation == GASpatialMotionOperation::ConvexTranslation && op.translation.x == 0 &&
+                    op.translation.y == 0 && op.translation.z == 0,
+                "Invalid endpoint operation");
+        validVector(op.translationEndpoints->from);
+        validVector(op.translationEndpoints->to);
+    }
 }
 } // namespace
 std::string gaDemoReplay(const GACuttingDemoRecipe& recipe)
@@ -257,8 +273,15 @@ std::string gaDemoReplay(const GACuttingDemoRecipe& recipe)
             writePose(out, op.pose);
             // Store the submitted scene displacement independently of adjacent poses.
             out << ' ' << op.translation.x << ' ' << op.translation.y << ' ' << op.translation.z;
-            if (version >= PrecisionVersion)
-                out << " 1 0"; // Cutting operation, displacement specified without endpoints.
+            if (version >= CutFlagVersion)
+                out << ' ' << (op.cut ? 1 : 0);
+            if (version >= EndpointFlagVersion)
+            {
+                out << ' ' << (op.translationEndpoints ? 1 : 0);
+                if (op.translationEndpoints)
+                    for (const auto& endpoint : {op.translationEndpoints->from, op.translationEndpoints->to})
+                        out << ' ' << endpoint.x << ' ' << endpoint.y << ' ' << endpoint.z;
+            }
             out << '\n';
         }
     out << "END\n";
@@ -352,9 +375,19 @@ GACuttingDemoRecipe gaReadDemoReplay(std::string_view text, std::stop_token toke
             op.pose = readPose(in);
             op.translation = {number(in), number(in), number(in)};
             if (version >= CutFlagVersion)
-                require(integer<unsigned>(in) == 1, "Unsupported replay cut flag");
+            {
+                const auto cut = integer<unsigned>(in);
+                require(cut <= 1, "Invalid replay cut flag");
+                op.cut = cut != 0;
+            }
             if (version >= EndpointFlagVersion)
-                require(integer<unsigned>(in) == 0, "Unsupported replay endpoint flag");
+            {
+                const auto hasEndpoints = integer<unsigned>(in);
+                require(hasEndpoints <= 1, "Invalid replay endpoint flag");
+                if (hasEndpoints)
+                    op.translationEndpoints = GASpatialTranslationEndpoints{{number(in), number(in), number(in)},
+                                                                            {number(in), number(in), number(in)}};
+            }
             validOperation(op);
             m.operations.push_back(op);
         }

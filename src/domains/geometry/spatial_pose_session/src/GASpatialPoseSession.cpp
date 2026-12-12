@@ -8,9 +8,11 @@
 
 namespace
 {
-void countOperation(GASpatialPoseOperationCounts& counts, GASpatialMotionOperation operation)
+void countOperation(GASpatialPoseOperationCounts& counts, const GASpatialPoseOperation& operation)
 {
-    if (operation == GASpatialMotionOperation::ConvexTranslation)
+    if (!operation.cut)
+        ++counts.nonCutPlacements;
+    else if (operation.operation == GASpatialMotionOperation::ConvexTranslation)
         ++counts.convexTranslations;
     else
         ++counts.placements;
@@ -83,6 +85,21 @@ public:
         {
             auto request = sequence->request(index);
             request.outputFromScene = outputFromScene;
+            if (!sequence->operation(index).cut)
+            {
+                // Validate only immutable placement bounds; do not allocate a Boolean job or native copy.
+                GASpatialStepReport step;
+                step.timeline.submitted = ga::session::StepClock::now();
+                step.timeline.prepareStarted = step.timeline.submitted;
+                const GASpatialMotionPreparation validation(motion, std::move(request));
+                step.timeline.prepared = ga::session::StepClock::now();
+                step.timeline.publishStarted = step.timeline.prepared;
+                step.completed = ga::session::StepClock::now();
+                step.status = GASpatialStepStatus::Published;
+                step.sceneRevision = spatial.revision();
+                ready = std::move(step);
+                return;
+            }
             auto preparation = std::make_shared<GASpatialMotionPreparation>(motion, std::move(request));
             const auto ticket = spatial.submitPreparedDifference(std::move(preparation),
                                                                  [this](const GASpatialStepReport& step)
@@ -132,7 +149,7 @@ public:
         if (step.status == GASpatialStepStatus::Published)
         {
             ++report.published;
-            countOperation(report.publishedOperations, sequence->operation(index).operation);
+            countOperation(report.publishedOperations, sequence->operation(index));
         }
         else
         {
@@ -158,7 +175,8 @@ public:
             callback([&]
             {
                 const auto& op = sequence->operation(sampledIndex);
-                progress({report.sequence, sampledIndex, op.pose, std::move(step), op.operation, op.translation});
+                progress({report.sequence, sampledIndex, op.pose, std::move(step), op.operation, op.translation,
+                          op.cut, op.translationEndpoints});
             });
     }
     std::shared_ptr<const IGASpatialMotionBackend> motion;
@@ -262,7 +280,7 @@ bool GASpatialPoseSession::start(std::shared_ptr<const GASpatialPoseSequence> se
     impl_->report.sequence = impl_->nextSequence++;
     impl_->report.planned = sequence->size();
     for (std::size_t i = 0; i < sequence->size(); ++i)
-        countOperation(impl_->report.plannedOperations, sequence->operation(i).operation);
+        countOperation(impl_->report.plannedOperations, sequence->operation(i));
     impl_->report.started = ga::session::StepClock::now();
     impl_->sequence = std::move(sequence);
     impl_->completion = std::move(complete);

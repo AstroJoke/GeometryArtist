@@ -11,6 +11,7 @@ namespace
 {
 using Time = ga::session::StepClock::time_point;
 constexpr unsigned ReportSchema = 1;
+constexpr unsigned CsvSchema = 2;
 
 std::optional<double> duration(std::optional<Time> begin, std::optional<Time> end)
 {
@@ -100,7 +101,8 @@ const char* mode(GASpatialPoseSequenceMode value)
 }
 void counts(std::ostream& out, const GASpatialPoseOperationCounts& value)
 {
-    out << "{\"placements\": " << value.placements << ", \"convex_translations\": " << value.convexTranslations << '}';
+    out << "{\"placements\": " << value.placements << ", \"convex_translations\": " << value.convexTranslations
+        << ", \"noncut_placements\": " << value.nonCutPlacements << '}';
 }
 void number(std::ostream& out, std::optional<double> value)
 {
@@ -140,6 +142,74 @@ constexpr CounterRow CounterRows[] = {{"candidates", &GASpatialStepStatistics::c
                                       {"used_workers_sum", &GASpatialStepStatistics::usedWorkers},
                                       {"updated", &GASpatialStepStatistics::updated},
                                       {"erased", &GASpatialStepStatistics::erased}};
+const char* stepStatus(GASpatialStepStatus value)
+{
+    switch (value)
+    {
+    case GASpatialStepStatus::Published:
+        return "published";
+    case GASpatialStepStatus::Cancelled:
+        return "cancelled";
+    case GASpatialStepStatus::Stale:
+        return "stale";
+    default:
+        return "failed";
+    }
+}
+const char* operationName(GASpatialMotionOperation value)
+{
+    return value == GASpatialMotionOperation::ConvexTranslation ? "convex_translation" : "placement";
+}
+GASpatialPoseTimings stepTimings(const GASpatialSlowStep& row)
+{
+    GASpatialStepReport step;
+    step.timeline = row.timeline;
+    step.completed = row.completed;
+    GASpatialPoseTimings result;
+    gaAccumulatePoseTimings(result, step);
+    return result;
+}
+void diagnostics(std::ostream& out, const GASpatialPoseDiagnostics& value)
+{
+    out << "{\"retained_limit\": " << value.limit() << ", \"observed_steps\": " << value.observed()
+        << ", \"untimed_steps\": " << value.untimed() << ", \"omitted_timed_steps\": " << value.omitted()
+        << ", \"steps\": [";
+    bool first = true;
+    for (const auto& row : value.slowest())
+    {
+        if (!first)
+            out << ',';
+        first = false;
+        out << "{\"sequence\": " << row.sequence << ", \"index\": " << row.index
+            << ", \"scene_revision\": " << row.sceneRevision << ", \"status\": " << quoted(stepStatus(row.status))
+            << ", \"operation\": " << quoted(operationName(row.operation))
+            << ", \"cut\": " << (row.cut ? "true" : "false") << ", \"timings_ms\": {";
+        const auto timings = stepTimings(row);
+        bool firstTiming = true;
+        for (auto field : TimingRows)
+        {
+            if (!firstTiming)
+                out << ',';
+            firstTiming = false;
+            const auto& timing = timings.*(field.member);
+            out << quoted(field.name) << ": ";
+            number(out, timing.count ? std::optional(timing.totalMs) : std::nullopt);
+        }
+        out << "}, \"counters\": {";
+        bool firstCounter = true;
+        for (auto field : CounterRows)
+        {
+            if (!firstCounter)
+                out << ',';
+            firstCounter = false;
+            out << quoted(field.name) << ": " << row.statistics.*(field.member);
+        }
+        out << "}}";
+    }
+    out << "], \"semantics\": \"Slowest completed callbacks by submitted-to-completed wall latency, descending; "
+           "ties retain earlier observations. Includes misses and failed/cancelled callbacks. "
+           "Not a complete trace or percentile sample; not input-to-photon latency.\"}";
+}
 } // namespace
 bool gaPoseReportTerminal(GASpatialPreviewPoseStatus state) noexcept
 {
@@ -237,7 +307,9 @@ std::string gaPoseReportJson(const GASpatialPreviewPoseState& s)
         number(out, t.count ? std::optional(t.maximumMs) : std::nullopt);
         out << '}';
     }
-    out << "\n  },\n  \"semantics\": \"Published placements and convex translation sweeps include spatial misses. "
+    out << "\n  },\n  \"slow_steps\": ";
+    diagnostics(out, s.diagnostics);
+    out << ",\n  \"semantics\": \"Published steps include spatial misses and non-cutting placements. "
            "Worker counts are summed across steps. Stage timings are wall durations. Step latency overlaps the "
            "individual stages. Request-to-settled ends when the final display or cancellation work drains. "
            "GPU presentation time is unmeasured. Missing stages are null.\"\n}\n";
@@ -262,6 +334,13 @@ std::string gaPoseReportMarkdown(const GASpatialPreviewPoseState& s)
         number(out, t.count ? std::optional(t.maximumMs) : std::nullopt);
         out << " |\n";
     }
+    out << "\n## Slowest steps\n\nRetained " << s.diagnostics.slowest().size() << " of " << s.diagnostics.observed()
+        << " observed steps (" << s.diagnostics.untimed() << " untimed, " << s.diagnostics.omitted() << " timed steps omitted).\n"
+           "\n| Step | Status | Latency ms | Candidates | Booleans | Erased |\n|---:|---|---:|---:|---:|---:|\n";
+    for (const auto& row : s.diagnostics.slowest())
+        out << "| " << row.index << " | " << stepStatus(row.status) << " | " << row.latencyMs << " | "
+            << row.statistics.candidates << " | " << row.statistics.booleans << " | " << row.statistics.erased
+            << " |\n";
     if (s.report)
     {
         if (s.sampling && s.sampling->mode == GASpatialPoseSequenceMode::ExplicitOperations)
@@ -270,6 +349,7 @@ std::string gaPoseReportMarkdown(const GASpatialPreviewPoseState& s)
             const auto& published = s.report->publishedOperations;
             out << "\n| Operation | Planned | Published |\n|---|---:|---:|\n"
                 << "| Placement | " << planned.placements << " | " << published.placements << " |\n"
+                << "| Non-cut placement | " << planned.nonCutPlacements << " | " << published.nonCutPlacements << " |\n"
                 << "| Convex translation | " << planned.convexTranslations << " | " << published.convexTranslations
                 << " |\n";
         }
@@ -283,5 +363,37 @@ std::string gaPoseReportMarkdown(const GASpatialPreviewPoseState& s)
     std::string line;
     while (std::getline(lines, line))
         out << "    " << line << '\n';
+    return out.str();
+}
+
+std::string gaPoseReportCsv(const GASpatialPreviewPoseState& s)
+{
+    const auto runStatus = status(s.status);
+    auto out = stream();
+    out << "schema_version,run_status,retained_limit,observed_steps,untimed_steps,omitted_timed_steps,sequence,index,"
+           "scene_revision,status,operation,cut";
+    for (auto field : TimingRows)
+        out << ',' << field.name << "_ms";
+    for (auto field : CounterRows)
+        out << ',' << field.name;
+    out << "\r\n";
+    for (const auto& row : s.diagnostics.slowest())
+    {
+        out << CsvSchema << ',' << runStatus << ',' << s.diagnostics.limit() << ',' << s.diagnostics.observed() << ','
+            << s.diagnostics.untimed() << ',' << s.diagnostics.omitted() << ',' << row.sequence << ',' << row.index
+            << ',' << row.sceneRevision << ',' << stepStatus(row.status) << ',' << operationName(row.operation) << ','
+            << (row.cut ? 1 : 0);
+        const auto timings = stepTimings(row);
+        for (auto field : TimingRows)
+        {
+            out << ',';
+            const auto& timing = timings.*(field.member);
+            if (timing.count && std::isfinite(timing.totalMs))
+                out << timing.totalMs;
+        }
+        for (auto field : CounterRows)
+            out << ',' << row.statistics.*(field.member);
+        out << "\r\n";
+    }
     return out.str();
 }

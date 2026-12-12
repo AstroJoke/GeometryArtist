@@ -1,6 +1,7 @@
 #include "GADemoReplayWorkflow.h"
 #include "GADemoReplay.h"
 #include "GADemoReplayInput.h"
+#include "GALegacyPoseCsv.h"
 
 #include <stdexcept>
 
@@ -22,13 +23,39 @@ bool GADemoReplayWorkflow::start(std::string_view text, GACuttingDemoController&
     });
 }
 
-bool GADemoReplayWorkflow::startFile(std::filesystem::path path, GACuttingDemoController& execution) const
+bool GADemoReplayWorkflow::startFile(std::filesystem::path path, GACuttingDemoController& execution,
+                                     std::filesystem::path legacyPoses, GALegacyPoseReplayMode mode) const
 {
-    return execution.startBackground([&codec = codec_, path = std::move(path)](std::stop_token token)
+    if (legacyPoses.empty() && mode != GALegacyPoseReplayMode::StaticCuts)
+        return false;
+
+    auto adapt = &gaApplyLegacyStaticPoses;
+    const char* scenario = legacyPoses.empty() ? "replay" : "legacy_static_csv";
+    switch (mode)
     {
-        const auto text = ga::demo::readReplayText(path, GAMaximumDemoReplayBytes, token);
-        auto recipe = codec.decode(text, token);
+    case GALegacyPoseReplayMode::StaticCuts:
+        break;
+    case GALegacyPoseReplayMode::Placements:
+        adapt = &gaApplyLegacyPlacementPoses;
+        scenario = "legacy_placement_csv";
+        break;
+    case GALegacyPoseReplayMode::TranslationSweeps:
+        adapt = &gaApplyLegacyMotionPoses;
+        scenario = "legacy_motion_csv";
+        break;
+    default:
+        return false;
+    }
+    return execution.startBackground([&codec = codec_, path = std::move(path), csv = std::move(legacyPoses), adapt]
+                                     (std::stop_token token)
+    {
+        auto recipe = codec.decode(ga::demo::readReplayText(path, GAMaximumDemoReplayBytes, token), token);
+        if (!csv.empty())
+        {
+            const auto poses = gaReadLegacyPoseCsv(ga::demo::readReplayText(csv, GAMaximumDemoReplayBytes, token), token);
+            return adapt(std::move(recipe), poses, token);
+        }
         recipe.metadata.parameters["replayed"] = true;
         return recipe;
-    }, {"replay", {{"replayed", true}}});
+    }, {scenario, {{"replayed", true}}});
 }

@@ -8,6 +8,6 @@
 inline constexpr std::size_t GAMaximumDemoReplayBytes = 64 * 1024 * 1024;
 inline constexpr std::size_t GAMaximumDemoReplayOperations = 100'000;
 
-// Recipes with default precision retain the original v1 representation.
+// Endpoint sweeps use v3 or the applicable precision format (v4/v5).
 std::string gaDemoReplay(const GACuttingDemoRecipe& recipe);
 GACuttingDemoRecipe gaReadDemoReplay(std::string_view text, std::stop_token token = {});

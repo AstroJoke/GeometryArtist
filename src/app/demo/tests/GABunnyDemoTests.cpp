@@ -1,6 +1,6 @@
 #include "GABunnyDemoController.h"
 #include "GADemoReplay.h"
-#include "GADataObject.h"
+#include "GAMeshDataObject.h"
 #include "GACgalSpatialGeometryAdapter.h"
 #include "GACgalSpatialMotionAdapter.h"
 
@@ -9,6 +9,8 @@
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <numbers>
+#include <optional>
 #include <future>
 #include <stdexcept>
 #include <string_view>
@@ -48,6 +50,40 @@ struct Fixture
         std::filesystem::remove(path, e);
     }
 };
+void checkCylinderRings(const std::filesystem::path& target, GAMeshCarvingPolicy policy)
+{
+    policy.sourcePrecision = {0};
+    policy.orientation = GACarvingOrientation::FixedZ;
+    for (const unsigned n : {9u, 10u, 16u})
+    {
+        policy.toolSegments = n;
+        const auto recipe = gaMeshCarvingRecipe(target, policy);
+        const auto& mesh = dynamic_cast<const GAMeshDataObject&>(*recipe.operand);
+        const auto view = mesh.view();
+        check(view.vertexCount == 2 * n + 2, "Unexpected cylinder vertex count");
+        for (unsigned ring = 0; ring < 2; ++ring)
+            for (unsigned i = 0; i < n; ++i)
+            {
+                const auto* point = view.positions + 3 * (ring * n + i);
+                check(point[2] == (ring == 0 ? -.5 : .5) * policy.toolHeight, "Incorrect cylinder ring height");
+                if (i == 0)
+                    check(point[0] == policy.toolRadius && point[1] == 0, "Inexact positive X vertex");
+                else if (2 * i == n)
+                    check(point[0] == -policy.toolRadius && point[1] == 0, "Inexact negative X vertex");
+                else if (4 * i == n)
+                    check(point[0] == 0 && point[1] == policy.toolRadius, "Inexact positive Y vertex");
+                else if (4 * i == 3 * n)
+                    check(point[0] == 0 && point[1] == -policy.toolRadius, "Inexact negative Y vertex");
+                else
+                {
+                    const double angle = 2 * std::numbers::pi * i / n;
+                    check(std::abs(point[0] - policy.toolRadius * std::cos(angle)) < 1e-14 &&
+                              std::abs(point[1] - policy.toolRadius * std::sin(angle)) < 1e-14,
+                          "Off-axis cylinder vertex moved");
+                }
+            }
+    }
+}
 void verify(const GAMeshCarvingRecipe& recipe)
 {
     check(!recipe.cancelled && !recipe.motion.operations.empty(), "No carving plan");
@@ -58,29 +94,40 @@ void verify(const GAMeshCarvingRecipe& recipe)
         return d ? static_cast<long double>(std::round(v * d)) / d : v;
     };
     std::size_t sweeps = 0;
+    std::optional<ga::coordinates::Vector3> previous;
     for (const auto& op : recipe.motion.operations)
     {
+        const bool sweep = op.operation == GASpatialMotionOperation::ConvexTranslation;
+        check(op.translationEndpoints.has_value() == sweep, "Only sweeps should carry endpoint pairs");
+        check(op.translation.x == 0 && op.translation.y == 0 && op.translation.z == 0,
+              "Planner emitted a displacement alongside its grid positions");
         const auto a = op.pose.translation;
+        const auto b = sweep ? op.translationEndpoints->to : a;
+        if (sweep)
+        {
+            const auto from = op.translationEndpoints->from;
+            check(previous && previous->x == from.x && previous->y == from.y && previous->z == from.z &&
+                      a.x == from.x && a.y == from.y && a.z == from.z,
+                  "Sweep does not start at the preceding safe position");
+        }
+        previous = b;
         const long double begin[] = {quantize(a.x), quantize(a.y), quantize(a.z)};
-        const long double delta[] = {quantize(op.translation.x), quantize(op.translation.y), quantize(op.translation.z)};
+        const long double end[] = {quantize(b.x), quantize(b.y), quantize(b.z)};
         long double distance2 = 0;
         unsigned varying = 0;
         for (unsigned i = 0; i < 3; ++i)
         {
-            varying += delta[i] != 0;
-            const long double end = begin[i] + delta[i];
-            const auto lo = std::min(begin[i], end), hi = std::max(begin[i], end);
+            varying += begin[i] != end[i];
+            const auto lo = std::min(begin[i], end[i]), hi = std::max(begin[i], end[i]);
             const auto gap = std::max({0.L, -.15L - hi, lo - .15L});
             distance2 += gap * gap;
         }
         // These translations are axis-aligned, allowing an independent analytic segment-to-box check.
-        check(varying <= 1, "Unexpected non-axis sweep");
+        check(varying == (sweep ? 1u : 0u), "Invalid axis count after endpoint quantization");
         check(distance2 > recipe.statistics.protectionRadius * recipe.statistics.protectionRadius,
               "Operation cuts protected target");
-        if (op.operation == GASpatialMotionOperation::ConvexTranslation)
+        if (sweep)
             ++sweeps;
-        else
-            check(varying == 0, "Placement has displacement");
     }
     check(sweeps == recipe.statistics.translationSweeps && sweeps > 0, "Sweeps missing or miscounted");
 }
@@ -278,6 +325,7 @@ int main(int argc, char** argv)
                          {1, argc > 2 ? gaBunnyDetailPolicy(0) : policy});
             return 0;
         }
+        checkCylinderRings(fixture.path, policy);
         auto recipe = gaMeshCarvingRecipe(fixture.path, policy);
         verify(recipe);
         // The furthest rounded ring vertex has grid coordinates (11, 5, 8).
@@ -309,6 +357,11 @@ int main(int argc, char** argv)
         policy.orientation = GACarvingOrientation::FixedZ;
         auto fixed = gaMeshCarvingRecipe(fixture.path, policy);
         verify(fixed);
+        const auto& firstSweep = fixed.motion.operations.at(1);
+        const double nextGridX = -1. + 2. / std::ceil(2. / policy.lateralPitch);
+        check(firstSweep.translationEndpoints && firstSweep.translationEndpoints->from.x == -1. &&
+                  firstSweep.translationEndpoints->to.x == nextGridX,
+              "Planner replaced the original grid endpoint with a rounded coordinate");
         check(fixed.statistics.testedPositions * 3 == recipe.statistics.testedPositions, "Axis grid coverage wrong");
         Fixture thin(.005, .052895);
         auto thinPolicy = gaBunnyDetailPolicy(0);

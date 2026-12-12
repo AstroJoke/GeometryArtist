@@ -17,6 +17,9 @@ struct GASpatialPoseOperation
     ga::coordinates::RigidPose pose;
     GASpatialMotionOperation operation = GASpatialMotionOperation::Placement;
     ga::coordinates::Vector3 translation{};
+    bool cut = true;
+    // Original scene-space positions for an explicit fixed-orientation sweep.
+    std::optional<GASpatialTranslationEndpoints> translationEndpoints = std::nullopt;
 };
 
 struct GASpatialPoseSequencePolicy

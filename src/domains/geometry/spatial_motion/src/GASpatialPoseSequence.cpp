@@ -78,6 +78,8 @@ GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId s
     for (auto op : operations)
     {
         op.pose = validated(op.pose);
+        if (!op.cut && op.operation != GASpatialMotionOperation::Placement)
+            throw std::invalid_argument("Non-cutting sequence steps must be placements");
         validateVector(op.translation);
         if (op.operation != GASpatialMotionOperation::Placement &&
             op.operation != GASpatialMotionOperation::ConvexTranslation)
@@ -85,6 +87,14 @@ GASpatialPoseSequence::GASpatialPoseSequence(GASpatialGeometry source, FrameId s
         if (op.operation == GASpatialMotionOperation::Placement &&
             (op.translation.x != 0 || op.translation.y != 0 || op.translation.z != 0))
             throw std::invalid_argument("Placement cannot ignore displacement");
+        if (op.translationEndpoints)
+        {
+            if (op.operation != GASpatialMotionOperation::ConvexTranslation || op.translation.x != 0 ||
+                op.translation.y != 0 || op.translation.z != 0)
+                throw std::invalid_argument("Endpoint operation requires convex translation and zero displacement");
+            validateVector(op.translationEndpoints->from);
+            validateVector(op.translationEndpoints->to);
+        }
         operations_.push_back(op);
     }
 }
@@ -98,6 +108,7 @@ GASpatialMotionRequest GASpatialPoseSequence::request(std::size_t index) const
     result.localToScene.steps.insert(result.localToScene.steps.begin(), {op.pose, false, precision_});
     result.operation = op.operation;
     result.translation = op.translation;
+    result.translationEndpoints = op.translationEndpoints;
     result.translationDenominator = precision_.translationDenominator;
     return result;
 }

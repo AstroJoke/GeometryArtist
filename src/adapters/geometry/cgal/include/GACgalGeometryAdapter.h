@@ -9,6 +9,12 @@
 #include <cstddef>
 #include <memory>
 
+enum class GACgalCopyPolicy
+{
+    TrustedNative,
+    RebuildExactBoundary
+};
+
 // Owns the exact solids referenced by this adapter's handles.
 class GACgalGeometryAdapter : public IGAGeometryResource,
                               public IGABooleanOperator,
@@ -37,10 +43,15 @@ public:
                                                const GAGeometryOptions& options = {}) override;
     // The destination owns the copy. The source handle only needs to remain valid during the call.
     [[nodiscard]] GAGeometryResult copyGeometryFrom(const GACgalGeometryAdapter& source, GAGeometryHandle geometry);
+    // Native copies detach topology but may share exact number expressions. Rebuilding isolates those too.
+    // CGAL builds without thread-safe number handles always use the boundary rebuild.
+    [[nodiscard]] GAGeometryResult copyGeometryFrom(const GACgalGeometryAdapter& source, GAGeometryHandle geometry,
+                                                    GACgalCopyPolicy policy);
     [[nodiscard]] std::size_t resourceCount() const noexcept;
 
 private:
     friend class GACgalCoordinateAdapter;
+    friend class GACgalSpatialMotionAccess;
     friend class GACgalSpatialGeometryAccess;
     friend class GACgalSpatialCandidateAccess;
     friend class GACgalSpatialSubdivisionAccess;

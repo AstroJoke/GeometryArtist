@@ -6,6 +6,7 @@
 #include "GASpatialBooleanSession.h"
 #include "GASpatialDisplayBridge.h"
 #include "GASpatialPreviewSession.h"
+#include "GASpatialJogSession.h"
 #include "GASpatialPoseReportWriter.h"
 
 #include <algorithm>
@@ -473,7 +474,7 @@ void mixedPreview()
             "Mixed progress lost displacement");
     const auto json = gaPoseReportJson(state);
     require(json.find("explicit_operations") != std::string::npos &&
-                json.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1}") != std::string::npos,
+                json.find("\"published_operations\": {\"placements\": 1, \"convex_translations\": 1, \"noncut_placements\": 0}") != std::string::npos,
             "Mixed report counts/semantics missing");
     const auto frame = model.frame();
     auto ambiguous = motion;
@@ -712,6 +713,256 @@ void restoreStock()
     drainPreview();
     require(model.error().empty() && std::abs(signedVolume(*model.captureMesh().build()) - 27) < VolumeTolerance,
             "Restored an outdated source after successful replacement");
+}
+void incrementalMotion()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, std::make_shared<GACgalSpatialMotionAdapter>());
+    GASpatialJogSession jog(model);
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        jog.poll();
+    };
+    require(!jog.bind(cube(0, 1)), "Jog accepted an empty scene");
+    require(model.load(cube(0, 2)), "Jog stock");
+    drain();
+    require(model.subdivide(1), "Jog partition");
+    drain();
+    require(jog.bind(cube(0, 1)), "Jog binding");
+    const auto revision = model.requestRevision();
+    require(!jog.translate({}) && !jog.translate({std::numeric_limits<double>::infinity(), 0, 0}) &&
+                model.requestRevision() == revision,
+            "Invalid jog changed request state");
+    require(jog.translate({.5, 0, 0}), "Jog first step");
+    require(jog.pose().translation.x == 0 && !jog.translate({.5, 0, 0}) && !jog.bind(cube(0, 1)),
+            "Pending jog advanced or queued input");
+    drain();
+    require(jog.pose().translation.x == .5 && model.frame().meshes.size() == 7 &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 6.5) < VolumeTolerance,
+            "First jog missed swept volume or deleted leaf");
+    const auto retained = model.captureOperand()->request().source;
+    require(jog.translate({.5, 0, 0}), "Jog second step");
+    drain();
+    require(jog.pose().translation.x == 1 && model.frame().meshes.size() == 6 &&
+                std::abs(signedVolume(*model.captureMesh().build()) - 6) < VolumeTolerance,
+            "Second jog restarted at origin or missed publication");
+    require(model.captureOperand()->request().source == retained, "Jog reimported native source");
+    require(jog.translate({.5, 0, 0}), "Cancel jog");
+    model.cancel();
+    drain();
+    require(jog.pose().translation.x == 1 && jog.available() && !jog.pending(),
+            "Cancelled unstarted jog advanced cursor");
+    require(jog.translate({.5, 0, 0}), "Published cancel jog");
+    while (model.pending() && model.poseState().published == 0)
+    {
+        model.poll();
+        model.wait();
+    }
+    require(model.poseState().published == 1, "Published jog not observed");
+    model.cancel();
+    drain();
+    require(jog.pose().translation.x == 1.5, "Late cancellation discarded published position");
+    require(model.load(cube(0, 2)), "External replacement");
+    drain();
+    require(!jog.available() && !jog.translate({.5, 0, 0}), "External replacement retained stale cursor");
+    require(jog.bind(mesh({0, 0, 0, 1, 0, 0, 0, 1, 0}, {0, 1, 2})), "Invalid source binding fixture");
+    require(jog.translate({.5, 0, 0}), "Invalid source async request");
+    drain();
+    require(!jog.available() && !jog.error().empty() && jog.pose().translation.x == 0,
+            "Failed import advanced or silently retried jog");
+    require(jog.bind(cube(0, 1)) && jog.translate({.5, 0, 0}), "Jog restart after failure");
+    drain();
+    require(jog.available() && jog.error().empty() && jog.pose().translation.x == .5, "Jog recovery failed");
+}
+void nonconvexEndpointJog()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    const auto hollow = backend->createWorker(box(*backend, 1, 2))->difference(box(*backend, 0, 3));
+    require(hollow.status == GAGeometryStatus::Success, "Hollow jog fixture");
+    std::shared_ptr<const GADataObject> data = GASpatialMeshSnapshot::fromGeometry(hollow.geometry).build();
+    GASpatialPreviewSession model(backend, {}, {}, motion);
+    GASpatialJogSession jog(model);
+    const auto drain = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        jog.poll();
+    };
+    require(model.load(cube(-1, 7)), "Endpoint stock");
+    drain();
+    require(jog.bind(data) && jog.translate({.25, 0, 0}), "Default sweep fixture");
+    drain();
+    require(!jog.available() && !jog.error().empty(), "Default sweep silently convexified hollow input");
+    require(jog.bind(data, GASpatialJogMode::EndpointCut), "Endpoint bind");
+    auto expected = box(*backend, -1, 7);
+    GASpatialGeometry retained;
+    for (double x : {.25, .5})
+    {
+        require(jog.translate({.25, 0, 0}), "Endpoint submission");
+        drain();
+        require(jog.available() && jog.error().empty() && jog.pose().translation.x == x, "Endpoint cut failed");
+        const auto source = model.captureOperand()->request().source;
+        if (retained)
+            require(source == retained, "Endpoint jog reimported source");
+        retained = source;
+        GASpatialMotionRequest pose;
+        pose.source = hollow.geometry;
+        pose.localToScene.steps = {{{{x, 0, 0}, {}}, false}};
+        auto placed = motion->prepare(pose);
+        require(placed.status == GAGeometryStatus::Success, "Reference placement");
+        auto cut = backend->createWorker(placed.geometry)->difference(expected);
+        require(cut.status == GAGeometryStatus::Success, "Reference cut");
+        expected = cut.geometry;
+    }
+    const auto actual = model.captureMesh().unite(*backend);
+    require(actual.status == GAGeometryStatus::Success, "Endpoint union");
+    const auto a = backend->createWorker(actual.geometry)->difference(expected);
+    const auto b = backend->createWorker(expected)->difference(actual.geometry);
+    require(a.status == GAGeometryStatus::Success && b.status == GAGeometryStatus::Success && !a.geometry->bounds() &&
+                !b.geometry->bounds(),
+            "Endpoint cuts differ from exact placement reference");
+    GASpatialPreviewMotion invalid;
+    invalid.sourcePrecision = GAGeometryInputPrecision{1000000};
+    require(!model.runNativePoses(retained, invalid), "Native geometry requantized");
+    require(!jog.bind(data, static_cast<GASpatialJogMode>(99)), "Unknown jog mode accepted");
+    require(jog.bind(data, GASpatialJogMode::EndpointCut) && jog.translate({.25, 0, 0}), "Endpoint rebind");
+    drain();
+    require(model.captureOperand()->request().source != retained, "Rebind kept old native cache");
+}
+void nonCutSequence()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true});
+    const auto settle = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        model.poll();
+    };
+    require(model.load(cube(0, 2)), "Noncut load");
+    settle();
+    require(model.subdivide(1), "Noncut partition");
+    settle();
+    const auto before = model.frame();
+    const auto revision = model.captureMesh().revision();
+    GASpatialPreviewMotion moves;
+    moves.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    moves.operations = {{{}, GASpatialMotionOperation::Placement, {}, false}};
+    require(model.runPoses(cube(0, 1), moves), "Noncut preview start");
+    settle();
+    require(model.error().empty() && model.captureMesh().revision() == revision && model.frame().meshes.size() == 8 &&
+                !model.captureOperand() && model.capturePositionedOperand() && model.operandDisplay() &&
+                model.poseState().report->totals.booleans == 0,
+            "Noncut changed stock/last-cut state");
+    for (std::size_t i = 0; i < before.meshes.size(); ++i)
+        require(before.meshes[i].geometry == model.frame().meshes[i].geometry &&
+                    before.meshes[i].id == model.frame().meshes[i].id,
+                "Noncut rebuilt stock caches");
+    moves.operations.push_back({{{1, 1, 1}, {}}, GASpatialMotionOperation::Placement, {}, true});
+    moves.operations.push_back({{}, GASpatialMotionOperation::Placement, {}, false});
+    require(model.runPoses(cube(0, 1), moves), "Mixed preview start");
+    settle();
+    const auto state = model.poseState();
+    require(model.error().empty() && state.published == 3 && state.report->publishedOperations.nonCutPlacements == 2 &&
+                state.report->publishedOperations.placements == 1 && model.frame().meshes.size() == 7,
+            "Mixed sequence removed material at non-cut pose");
+    require(model.captureOperand()->prepare(*motion).geometry->bounds()->min[0] == 1 &&
+                model.capturePositionedOperand()->prepare(*motion).geometry->bounds()->min[0] == 0 &&
+                model.operandDisplay()->model.elements[12] == 1 && model.operandDisplay()->sample == 1,
+            "Move-only step replaced the published cutting overlay");
+    require(gaPoseReportJson(state).find("\"cut\": false") != std::string::npos,
+            "Slow diagnostics lost noncut identity");
+}
+void publishedSweepEndpoint()
+{
+    auto backend = std::make_shared<GACgalSpatialGeometryAdapter>();
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialPreviewSession model(backend, {}, {}, motion, {true, true});
+    const auto settle = [&]
+    {
+        while (model.pending())
+        {
+            model.poll();
+            model.wait();
+        }
+        model.poll();
+        require(model.error().empty(), "Endpoint preview failed");
+    };
+    require(model.load(cube(0, 2)), "Load endpoint stock");
+    settle();
+    require(model.subdivide(1), "Partition endpoint stock");
+    settle();
+    GASpatialPreviewMotion moves;
+    moves.policy.mode = GASpatialPoseSequenceMode::ExplicitOperations;
+    GASpatialPoseOperation sweep{{}, GASpatialMotionOperation::ConvexTranslation};
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{}, {2, 0, 0}};
+    moves.operations = {sweep};
+    require(model.runPoses(cube(0, 1), moves), "Run endpoint sweep");
+    settle();
+    const auto state = model.poseState();
+    require(state.published == 1 && model.frame().meshes.size() == 6 && state.latest &&
+                state.latest->translationEndpoints && state.latest->translationEndpoints->to.x == 2,
+            "Published sweep lost its cutting segment or endpoints");
+
+    moves.posePrecision = {10, 0};
+    sweep.pose.translation.x = .14;
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{.14, 0, 0}, {.26, 0, 0}};
+    moves.operations = {sweep};
+    require(model.runPoses(cube(0, 1), moves), "Run quantized endpoint sweep");
+    settle();
+    const auto path = model.workflowView(GASpatialWorkflowStep::Toolpath);
+    require(!path.frame.meshes.empty() && path.frame.meshes.front().geometry->lines.at(1).position[0] == .3f,
+            "Toolpath ends at a different position from the cut");
+    const auto cut = model.operandDisplay();
+    require(cut && cut->model.elements[12] == .3f && cut->sceneRevision == model.captureMesh().revision(),
+            "Cutting wireframe lost the rounded endpoint or scene revision");
+
+    moves.operations = {{{{8, 0, 0}, {}}, GASpatialMotionOperation::Placement, {}, false}};
+    require(model.runPoses(cube(0, .5), moves), "Move a different tool after cutting");
+    settle();
+    const auto held = model.captureOperand();
+    const auto current = model.capturePositionedOperand();
+    const auto overlay = model.operandDisplay();
+    require(held && current && held->request().source != current->request().source &&
+                current->prepare(*motion).geometry->bounds()->min[0] == 8 &&
+                overlay && overlay->geometry == cut->geometry && overlay->model == cut->model,
+            "Move-only step changed the last cutting tool or pose");
+    const auto mesh = held->buildExportMesh(*motion, *backend);
+    require(std::abs(signedVolume(*mesh) - 1) < VolumeTolerance, "Exported a sweep hull instead of the cutter");
+    const auto v = mesh->view();
+    bool left = false, right = false;
+    for (std::size_t i = 0; i < v.vertexCount; ++i)
+    {
+        const double x = v.positions[CoordinateCount * i];
+        require(std::abs(x - .3) < 1e-12 || std::abs(x - 1.3) < 1e-12, "Exported cutter at the wrong endpoint");
+        left |= std::abs(x - .3) < 1e-12;
+        right |= std::abs(x - 1.3) < 1e-12;
+    }
+    require(left && right, "Export lost an endpoint face");
+
+    // Rebasing the two original positions must keep the fractional end after a large start.
+    moves.posePrecision = {};
+    sweep.pose.translation.x = 0x1p54;
+    sweep.translationEndpoints = GASpatialTranslationEndpoints{{0x1p54, 0, 0}, {.25, 0, 0}};
+    moves.operations = {sweep};
+    require(model.runPoses(cube(0, 1), moves), "Run large-coordinate sweep");
+    settle();
+    require(model.operandDisplay()->model.elements[12] == .25f &&
+                model.captureOperand()->prepare(*motion).geometry->bounds()->min[0] == .25,
+            "Large-coordinate sweep rounded away the published fractional endpoint");
 }
 void mergePartitions()
 {
@@ -1095,7 +1346,11 @@ int main()
         nonCuttingPlacement();
         positionedCut();
         restoreStock();
+        incrementalMotion();
+        nonconvexEndpointJog();
         mergePartitions();
+        nonCutSequence();
+        publishedSweepEndpoint();
         stockPlacement();
         operandPoseDisplay();
     }

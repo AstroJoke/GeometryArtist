@@ -1,14 +1,19 @@
 #include "GACgalGeometryTestMeshes.h"
 #include "GACgalSpatialGeometryAdapter.h"
+#include "GACgalSpatialGeometryInternal.h"
 #include "GACgalSpatialMotionAdapter.h"
 #include "GADataStore.h"
 #include "GASpatialBooleanSession.h"
 #include "GASpatialMotionPreparation.h"
 #include "GASpatialPoseSession.h"
 
+#include <array>
 #include <atomic>
+#include <barrier>
 #include <iostream>
+#include <limits>
 #include <thread>
+#include <vector>
 using namespace ga::cgal_test;
 using namespace ga::coordinates;
 namespace
@@ -33,6 +38,206 @@ void sameSet(const GACgalSpatialGeometryAdapter& backend, const GASpatialGeometr
     require(left.status == GAGeometryStatus::Success && right.status == GAGeometryStatus::Success &&
                 !left.geometry->bounds() && !right.geometry->bounds(),
             "Exact sets differ");
+}
+// Independent reference retains endpoint solid reconstruction through the placement API.
+GASpatialGeometry referenceEndpointHull(const GASpatialMotionRequest& request)
+{
+    using namespace ga::cgal_spatial;
+    GACgalSpatialMotionAdapter motion;
+    auto start = request;
+    start.operation = GASpatialMotionOperation::Placement;
+    start.translation = {};
+    start.translationEndpoints.reset();
+    const auto begin = motion.prepare(start);
+    require(begin.status == GAGeometryStatus::Success, "Reference start failed");
+    if (request.translationEndpoints)
+    {
+        start.localToScene.steps.push_back(
+            {{request.translationEndpoints->from, {}}, true, {request.translationDenominator, 0}});
+        start.localToScene.steps.push_back(
+            {{request.translationEndpoints->to, {}}, false, {request.translationDenominator, 0}});
+    }
+    else
+        start.localToScene.steps.push_back({{request.translation, {}}, false, {request.translationDenominator, 0}});
+    const auto end = motion.prepare(start);
+    require(end.status == GAGeometryStatus::Success, "Reference end failed");
+    auto resource = std::make_shared<GACgalGeometryAdapter>();
+    const auto a = std::dynamic_pointer_cast<const Snapshot>(begin.geometry);
+    const auto b = std::dynamic_pointer_cast<const Snapshot>(end.geometry);
+    require(a && b, "Expected CGAL endpoint snapshots");
+    const auto left = resource->copyGeometryFrom(*a->resource, a->handle);
+    require(left.status == GAGeometryStatus::Success, "Reference start copy failed");
+    HandleGuard leftGuard(*resource, left.output);
+    const auto right = resource->copyGeometryFrom(*b->resource, b->handle);
+    require(right.status == GAGeometryStatus::Success, "Reference end copy failed");
+    HandleGuard rightGuard(*resource, right.output);
+    const std::array endpoints{left.output, right.output};
+    const auto result = resource->computeHull(endpoints.data(), endpoints.size());
+    require(result.status == GAGeometryStatus::Success, "Reference hull failed");
+    return capture(resource, result.output);
+}
+void directEndpointEquivalence()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    GACgalSpatialMotionAdapter motion;
+    const auto tool = geometry.importGeometry(*cylinder(), GAGeometryInputPrecision{1000000});
+    require(tool.status == GAGeometryStatus::Success, "Cylinder reference fixture failed");
+    GASpatialMotionRequest request;
+    request.source = tool.geometry;
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.localToScene.steps = {{{{.5, -.25, .125}, {.3, -.2, .7, .9}}, false, {1000000, 1000000000}}};
+    request.outputFromScene.steps = {{{{8, 3, -2}, {.2, .5, -.3, .7}}, true, {1000000, 1000000000}}};
+    request.translationDenominator = 1000000;
+    constexpr std::array<Vector3, 3> Displacements{{{.125, -.5, .75}, {-2, 0, 0}, {0, 0, 1e-6}}};
+    for (const auto& delta : Displacements)
+    {
+        request.translation = delta;
+        const auto direct = motion.prepare(request);
+        require(direct.status == GAGeometryStatus::Success && direct.geometry, "Direct endpoint sweep failed");
+        const auto enclosure = motion.enclose(request);
+        const auto bounds = direct.geometry->bounds();
+        require(enclosure && bounds && enclosure->contains(*bounds),
+                "Direct endpoint sweep failed or escaped enclosure");
+        sameSet(geometry, direct.geometry, referenceEndpointHull(request));
+    }
+    constexpr double Large = 18014398509481984.0;
+    request.translation = {};
+    request.translationEndpoints = GASpatialTranslationEndpoints{{Large, 3, 2}, {Large + 4, 3.5, 1}};
+    require(motion.prepare(request).status == GAGeometryStatus::InvalidArgument,
+            "Oversized quantized endpoint accepted");
+    request.translationDenominator = 0;
+    auto direct = motion.prepare(request);
+    require(direct.status == GAGeometryStatus::Success, "Direct absolute endpoints failed");
+    sameSet(geometry, direct.geometry, referenceEndpointHull(request));
+    // Exact empty geometry must remain a successful empty sweep, not a degenerate point hull error.
+    const auto empty = geometry.createWorker(tool.geometry)->difference(tool.geometry);
+    require(empty.status == GAGeometryStatus::Success && !empty.geometry->bounds(), "Empty fixture failed");
+    request.source = empty.geometry;
+    direct = motion.prepare(request);
+    require(direct.status == GAGeometryStatus::Success && direct.geometry && !direct.geometry->bounds(),
+            "Empty sweep failed");
+    sameSet(geometry, direct.geometry, referenceEndpointHull(request));
+}
+void convexityCertificateLifecycle()
+{
+    using namespace ga::cgal_spatial;
+    ConvexityCertificate certificate;
+    int attempts = 0;
+    auto failure = certificate.check(
+        [&]() -> ConvexityProof
+        {
+            ++attempts;
+            return {GAGeometryStatus::Failed, false, "retry"};
+        });
+    require(failure.status == GAGeometryStatus::Failed, "Proof error lost");
+    try
+    {
+        certificate.check(
+            [&]() -> ConvexityProof
+            {
+                ++attempts;
+                throw std::runtime_error("retry exception");
+            });
+    }
+    catch (const std::runtime_error&)
+    {
+    }
+    require(certificate
+                    .check(
+                        [&]() -> ConvexityProof
+                        {
+                            ++attempts;
+                            return {GAGeometryStatus::Success, false, {}};
+                        })
+                    .status == GAGeometryStatus::Success,
+            "Proof retry failed");
+    require(!certificate
+                    .check(
+                        [&]() -> ConvexityProof
+                        {
+                            ++attempts;
+                            return {GAGeometryStatus::Success, true, {}};
+                        })
+                    .convex &&
+                attempts == 3,
+            "Negative proof not cached or error poisoned cache");
+
+    ConvexityCertificate concurrent;
+    constexpr int ThreadCount = 4;
+    std::barrier start(ThreadCount);
+    std::atomic<int> evaluations = 0, successes = 0;
+    std::vector<std::jthread> threads;
+    for (int i = 0; i < ThreadCount; ++i)
+        threads.emplace_back(
+            [&]
+            {
+                start.arrive_and_wait();
+                const auto result = concurrent.check(
+                    [&]() -> ConvexityProof
+                    {
+                        ++evaluations;
+                        return {GAGeometryStatus::Success, true, {}};
+                    });
+                if (result.status == GAGeometryStatus::Success && result.convex)
+                    ++successes;
+            });
+    threads.clear();
+    require(evaluations == 1 && successes == ThreadCount, "Concurrent proof was repeated or incompletely published");
+}
+void requireCachedConvexity(const GASpatialGeometry& geometry, bool expected)
+{
+    using namespace ga::cgal_spatial;
+    const auto snapshot = std::dynamic_pointer_cast<const Snapshot>(geometry);
+    require(snapshot != nullptr, "Expected a CGAL snapshot");
+    const auto proof = snapshot->convexity.check([]() -> ConvexityProof
+    {
+        throw std::runtime_error("Sweep did not cache the source convexity");
+    });
+    require(proof.status == GAGeometryStatus::Success && proof.convex == expected, "Wrong cached convexity");
+}
+void sharedSnapshotSweeps()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    auto source = shape(geometry, 0, 3);
+    constexpr int ThreadCount = 4;
+    std::barrier start(ThreadCount);
+    std::array<GASpatialGeometryResult, ThreadCount> results;
+    std::vector<std::jthread> threads;
+    for (int i = 0; i < ThreadCount; ++i)
+        threads.emplace_back(
+            [&, i]
+            {
+                GACgalSpatialMotionAdapter motion;
+                GASpatialMotionRequest request;
+                request.source = source;
+                request.operation = GASpatialMotionOperation::ConvexTranslation;
+                request.translation = {0.5, 0, 0};
+                start.arrive_and_wait();
+                results[i] = motion.prepare(request);
+            });
+    threads.clear();
+    for (const auto& result : results)
+    {
+        require(result.status == GAGeometryStatus::Success && result.geometry, "Concurrent cached sweep failed");
+        sameSet(geometry, results.front().geometry, result.geometry);
+    }
+    requireCachedConvexity(source, true);
+    // A Boolean result is a new snapshot and must not inherit its convex parent's certificate.
+    const auto hollow = geometry.createWorker(shape(geometry, 1, 2))->difference(source);
+    require(hollow.status == GAGeometryStatus::Success, "Hollow cache fixture failed");
+    GASpatialMotionRequest request;
+    request.source = hollow.geometry;
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.translation = {0.5, 0, 0};
+    GACgalSpatialMotionAdapter motion;
+    for (int i = 0; i < 2; ++i)
+        require(motion.prepare(request).status == GAGeometryStatus::Unsupported, "Cached parent proof filled cavity");
+    requireCachedConvexity(hollow.geometry, false);
+    request.source = source;
+    const auto again = motion.prepare(request);
+    require(again.status == GAGeometryStatus::Success, "Independent snapshot poisoned certificate");
+    sameSet(geometry, results.front().geometry, again.geometry);
+    require(volume(source) == 27 && volume(hollow.geometry) == 26, "Proof modified source");
 }
 void placementAndBounds()
 {
@@ -83,6 +288,82 @@ void placementAndBounds()
     sweep = precise.prepare();
     require(sweep.status == GAGeometryStatus::Success && precise.bounds()->max[0] == 1.5 &&
                 precise.bounds()->contains(*sweep.geometry->bounds()), "Culling used an unrounded displacement");
+}
+void quantizedEndpoints()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    GASpatialMotionRequest request;
+    request.source = shape(geometry, 0, 1);
+    request.localToScene.steps = {{{{0.14, 0, 0}, {}}, false, {10, 0}}};
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.translationEndpoints = GASpatialTranslationEndpoints{{0.14, 0, 0}, {0.26, 0, 0}};
+    request.translationDenominator = 10;
+    GASpatialMotionPreparation prepared(motion, request);
+    const auto sweep = prepared.prepare();
+    require(sweep.status == GAGeometryStatus::Success && prepared.bounds()->contains(*sweep.geometry->bounds()),
+            "Quantized endpoint enclosure/preparation disagree");
+    const auto unit = cube(0, 1);
+    const auto v = unit->view();
+    std::vector<double> points(v.positions, v.positions + v.vertexCount * CoordinateCount);
+    const std::vector<std::uint32_t> triangles(v.indices, v.indices + v.indexCount);
+    for (std::size_t i = 0; i < v.vertexCount; ++i)
+        points[i * CoordinateCount] = points[i * CoordinateCount] == 0 ? 0.1 : 1.3;
+    const auto expectedMesh = mesh(points, triangles);
+    const auto expected = geometry.importGeometry(*expectedMesh, GAGeometryInputPrecision{10});
+    require(expected.status == GAGeometryStatus::Success, "Explicit import policy failed");
+    sameSet(geometry, sweep.geometry, expected.geometry);
+    // Rounding the displacement would produce 0.1, but independently rounded endpoints differ by 0.2.
+    request.translationEndpoints.reset();
+    request.translation = {0.12, 0, 0};
+    const auto deltaSweep = motion->prepare(request);
+    require(deltaSweep.status == GAGeometryStatus::Success &&
+                volume(sweep.geometry) > volume(deltaSweep.geometry) + 0.09,
+            "Endpoint precision silently became displacement precision");
+}
+
+void absoluteEndpointPrecision()
+{
+    GACgalSpatialGeometryAdapter geometry;
+    auto motion = std::make_shared<GACgalSpatialMotionAdapter>();
+    constexpr double Large = 18014398509481984.0;
+    GASpatialMotionRequest request;
+    request.source = shape(geometry, 0, 1);
+    request.operation = GASpatialMotionOperation::ConvexTranslation;
+    request.localToScene.steps = {{{{Large, 0, 0}, {}}, false}};
+    request.translationEndpoints = GASpatialTranslationEndpoints{{Large, 0, 0}, {.25, 0, 0}};
+    GASpatialMotionPreparation preparation(motion, request);
+    auto actual = preparation.prepare();
+    require(actual.status == GAGeometryStatus::Success && actual.geometry->bounds()->min[0] == .25 &&
+                preparation.bounds()->min[0] == .25 && preparation.bounds()->contains(*actual.geometry->bounds()),
+            "Absolute endpoint offset lost before exact conversion");
+    auto rounded = request;
+    rounded.translationEndpoints.reset();
+    rounded.translation = {.25 - Large, 0, 0};
+    auto wrong = motion->prepare(rounded);
+    require(wrong.status == GAGeometryStatus::Success && wrong.geometry->bounds()->min[0] == 0,
+            "Fixture does not expose rounded endpoint subtraction");
+    // Modest endpoints also exercise the output-frame path by exact set equality.
+    request.localToScene.steps = {{{{.5, -.25, .125}, {.3, -.2, .7, .9}}, false}};
+    request.translationEndpoints = GASpatialTranslationEndpoints{{Large, 3, 2}, {Large + 4, 3.5, 1}};
+    request.outputFromScene.steps = {{{{8, 3, -2}, {.2, .5, -.3, .7}}, true}};
+    auto expectedRequest = request;
+    expectedRequest.translationEndpoints.reset();
+    expectedRequest.translation = {4, .5, -1};
+    auto expected = motion->prepare(expectedRequest);
+    actual = motion->prepare(request);
+    require(actual.status == GAGeometryStatus::Success && expected.status == GAGeometryStatus::Success &&
+                motion->enclose(request)->contains(*actual.geometry->bounds()),
+            "Endpoint output frame failed");
+    sameSet(geometry, actual.geometry, expected.geometry);
+    request.translation = {1, 0, 0};
+    require(motion->prepare(request).status == GAGeometryStatus::InvalidArgument, "Ambiguous endpoints accepted");
+    request.translation = {};
+    request.translationEndpoints->to.x = std::numeric_limits<double>::infinity();
+    require(motion->prepare(request).status == GAGeometryStatus::InvalidArgument, "Infinite endpoint accepted");
+    request.translationEndpoints = GASpatialTranslationEndpoints{};
+    request.operation = GASpatialMotionOperation::Placement;
+    require(motion->prepare(request).status == GAGeometryStatus::InvalidArgument, "Placement ignored endpoints");
 }
 void outputFrame()
 {
@@ -159,6 +440,19 @@ void sweepInSession()
         rejected = true;
     }
     require(rejected, "Backend silently ignored quaternion precision");
+    unsupported.localToScene.steps.clear();
+    unsupported.operation = GASpatialMotionOperation::ConvexTranslation;
+    unsupported.translationEndpoints = GASpatialTranslationEndpoints{{}, {1, 0, 0}};
+    bool endpointRejected = false;
+    try
+    {
+        GASpatialMotionPreparation invalid(motion, unsupported);
+    }
+    catch (const std::invalid_argument&)
+    {
+        endpointRejected = true;
+    }
+    require(endpointRejected && motion->calls == 0, "Backend silently ignored translation endpoints");
     GASpatialBooleanSession session(geometry, {{8}, 2});
     const auto id = session.insert(shape(*geometry, 0, 3));
     GASpatialMotionRequest request;
@@ -358,6 +652,13 @@ void rejectNonconvexAndInvalid()
     auto zero = motion->prepare(request);
     require(zero.status == GAGeometryStatus::Success && volume(zero.geometry) == 26,
             "Zero translation unexpectedly convexified hollow source");
+    request.translationEndpoints = GASpatialTranslationEndpoints{{1, 2, 3}, {1, 2, 3}};
+    zero = motion->prepare(request);
+    require(zero.status == GAGeometryStatus::Success && volume(zero.geometry) == 26,
+            "Equal endpoints unexpectedly convexified hollow source");
+    request.translationEndpoints->to.x = 2;
+    require(motion->prepare(request).status == GAGeometryStatus::Unsupported, "Nonzero endpoint sweep filled cavity");
+    request.translationEndpoints.reset();
     request.operation = GASpatialMotionOperation::Placement;
     auto placed = motion->prepare(request);
     require(placed.status == GAGeometryStatus::Success && volume(placed.geometry) == 26,
@@ -382,7 +683,12 @@ int main()
 {
     try
     {
+        directEndpointEquivalence();
+        convexityCertificateLifecycle();
+        sharedSnapshotSweeps();
         placementAndBounds();
+        quantizedEndpoints();
+        absoluteEndpointPrecision();
         outputFrame();
         sweepInSession();
         sampledRotationSequence();

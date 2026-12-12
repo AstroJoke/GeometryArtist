@@ -17,10 +17,12 @@ struct GASpatialPoseProgress
     GASpatialStepReport step;
     GASpatialMotionOperation operation = GASpatialMotionOperation::Placement;
     ga::coordinates::Vector3 translation{};
+    bool cut = true;
+    std::optional<GASpatialTranslationEndpoints> translationEndpoints = std::nullopt;
 };
 struct GASpatialPoseOperationCounts
 {
-    std::size_t placements = 0, convexTranslations = 0;
+    std::size_t placements = 0, convexTranslations = 0, nonCutPlacements = 0;
 };
 struct GASpatialPoseReport
 {
